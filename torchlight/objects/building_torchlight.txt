@@ -1,0 +1,28 @@
+building_torchlight
+
+[OBJECT:BUILDING]
+
+The torch stand, the one light a fort can place. A 1x1 workshop with no
+jobs: raws can't add a new kind of furniture, and a custom workshop is the
+only placeable thing a mod can define. It doesn't block movement (BLOCK 0).
+(A wall torch was dropped 2026-12-15: a stand beside a wall does the same
+job and looks better.)
+
+torchlight.lua adds it to the fort civ's permitted buildings at every map
+load. Grants hold building def ids, which are stable, so nothing needs
+clearing before a save.
+
+[BUILDING_WORKSHOP:TORCHLIGHT_STAND]
+	[NAME:Torch stand]
+	[NAME_COLOR:6:0:1]
+	[DIM:1:1]
+	[WORK_LOCATION:1:1]
+	[BUILD_LABOR:CARPENTER]
+	[BUILD_KEY:CUSTOM_SHIFT_T]
+	[BLOCK:1:0]
+	[TILE:0:1:19]
+	[COLOR:0:1:6:0:0]
+	[TILE:1:1:19]
+	[COLOR:1:1:6:0:1]
+	[BUILD_ITEM:1:TOOL:ITEM_TOOL_TORCHLIGHT_TORCH:NONE:NONE]
+	[TOOLTIP:A standing torch. Needs one torch, made at the carpenter's workshop.]

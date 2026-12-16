@@ -1,0 +1,55 @@
+graphics_torchlight
+
+[OBJECT:GRAPHICS]
+
+HOW THE COLOURS WORK (measured off vanilla, 2026-12-15)
+DF tints art by swapping exact ramp colours for the material's: vanilla's
+wooden bowl is one drawing in two ramps, NEUTRAL in its base cell and WOOD
+in its TOOL_GRAPHICS_WOOD cell. Wood here is drawn on those ramps; iron,
+pitch and flame are in fixed colours, which nothing tints. The first torch
+was flat grey on neither ramp and came out plain grey in play.
+
+The torch item: the base cell on NEUTRAL, and the same drawing on WOOD for
+a torch made of wood, which every torch is.
+
+[TOOL_GRAPHICS:TORCHLIGHT:0:0:ITEM_TOOL_TORCHLIGHT_TORCH]
+	[TOOL_GRAPHICS_WOOD:ALL:TORCHLIGHT:1:0]
+
+The torch stand on the map: WORKSHOP_CUSTOM:code:stage:x:y. A 1x1
+workshop's art is two cells tall: y 0 is the overhang drawn over the tile
+above, y 1 the building's own tile (vanilla's 3x3 soap maker runs y 0 to
+3). The first build put the whole stand at y 0, one tile north of the
+building, so clicking it hit an empty tile.
+Stage 0 is placed but not built; the stand finishes at stage 1, its
+maximum (one build item; probed 2026-12-15: build stage 1 of 1). Stages 2
+and 3 never occur on it and carry the lit art too.
+
+The base layer is the wooden handle on the NEUTRAL ramp, which DF tints
+with the building's material (vanilla's workshop base art is all on that
+ramp): the torch it was built from.
+THE TOP (2026-12-15): in play the overlay's y 0 row did not draw (no
+flame or head), while a base layer y 0 cell did in the first build. So
+the top, y 0, is in the base layer whole: handle on the ramp, iron, pitch
+and flame in fixed colours (sheet 6,0 lit and 7,0 unlit).
+
+[TILE_GRAPHICS:TORCHLIGHT:7:0:WORKSHOP_CUSTOM:TORCHLIGHT_STAND:0:0:0]
+[TILE_GRAPHICS:TORCHLIGHT:2:1:WORKSHOP_CUSTOM:TORCHLIGHT_STAND:0:0:1]
+[TILE_GRAPHICS:TORCHLIGHT:6:0:WORKSHOP_CUSTOM:TORCHLIGHT_STAND:1:0:0]
+[TILE_GRAPHICS:TORCHLIGHT:2:1:WORKSHOP_CUSTOM:TORCHLIGHT_STAND:1:0:1]
+[TILE_GRAPHICS:TORCHLIGHT:6:0:WORKSHOP_CUSTOM:TORCHLIGHT_STAND:2:0:0]
+[TILE_GRAPHICS:TORCHLIGHT:2:1:WORKSHOP_CUSTOM:TORCHLIGHT_STAND:2:0:1]
+[TILE_GRAPHICS:TORCHLIGHT:6:0:WORKSHOP_CUSTOM:TORCHLIGHT_STAND:3:0:0]
+[TILE_GRAPHICS:TORCHLIGHT:2:1:WORKSHOP_CUSTOM:TORCHLIGHT_STAND:3:0:1]
+
+The overlay layer, drawn over the base in fixed colours: the iron stand
+on the building's own tile (y 1).
+
+[TILE_GRAPHICS:TORCHLIGHT:4:1:WORKSHOP_CUSTOM_OVERLAY:TORCHLIGHT_STAND:0:0:1]
+[TILE_GRAPHICS:TORCHLIGHT:3:1:WORKSHOP_CUSTOM_OVERLAY:TORCHLIGHT_STAND:1:0:1]
+[TILE_GRAPHICS:TORCHLIGHT:3:1:WORKSHOP_CUSTOM_OVERLAY:TORCHLIGHT_STAND:2:0:1]
+[TILE_GRAPHICS:TORCHLIGHT:3:1:WORKSHOP_CUSTOM_OVERLAY:TORCHLIGHT_STAND:3:0:1]
+
+Its icon in the build menu (one cell, fixed colours).
+
+[CUSTOM_WORKSHOP_GRAPHICS:TORCHLIGHT_STAND]
+	[LIST_ICON:TORCHLIGHT:5:0]

@@ -1,0 +1,13 @@
+[ID:torchlight]
+[NUMERIC_VERSION:1]
+[DISPLAYED_VERSION:0.1.0]
+[EARLIEST_COMPATIBLE_NUMERIC_VERSION:1]
+[EARLIEST_COMPATIBLE_DISPLAYED_VERSION:0.1.0]
+[AUTHOR:grungeisdead]
+[NAME:Torchlight]
+[DESCRIPTION:Day and night, darkness underground, and light from torches, magma and fire. Torches are made at the carpenter's workshop and placed on torch stands. Requires DFHack.]
+[STEAM_TITLE:Torchlight]
+
+[STEAM_TAG:mod]
+[STEAM_TAG:dfhack]
+[STEAM_TAG:graphics]

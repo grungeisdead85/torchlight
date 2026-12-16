@@ -1,0 +1,16 @@
+reaction_torchlight
+
+[OBJECT:REACTION]
+
+Four torches from one log. Any civ's fort can run it: FORTRESS_MODE_ENABLED
+lets the fort run a reaction without a civ permission, so no entity file is
+needed and goblins and modded races get it too.
+
+[REACTION:TORCHLIGHT_MAKE_TORCHES]
+	[NAME:make torches]
+	[BUILDING:CARPENTER:NONE]
+	[REAGENT:log:1:WOOD:NONE:NONE:NONE]
+		[ANY_PLANT_MATERIAL]
+	[PRODUCT:100:4:TOOL:ITEM_TOOL_TORCHLIGHT_TORCH:GET_MATERIAL_FROM_REAGENT:log:NONE]
+	[SKILL:CARPENTRY]
+	[FORTRESS_MODE_ENABLED]

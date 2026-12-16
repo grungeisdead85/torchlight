@@ -1,0 +1,14 @@
+tile_page_torchlight
+
+[OBJECT:TILE_PAGE]
+
+images/torchlight.png, 32x32 cells (drawn by make_torchlight_sheet.py):
+  0,0 torch item NEUTRAL, 1,0 torch item WOOD
+  2,0-1 stand base, 3,0-1 stand overlay lit, 4,0-1 stand overlay unlit
+  5,0 stand icon
+  6,0 stand top lit, 7,0 stand top unlit (base layer y 0, whole)
+
+[TILE_PAGE:TORCHLIGHT]
+	[FILE:images/torchlight.png]
+	[TILE_DIM:32:32]
+	[PAGE_DIM_PIXELS:256:64]
