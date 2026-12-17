@@ -84,11 +84,12 @@ local settings = reqscript('internal/torchlight/settings')
 local sky = reqscript('internal/torchlight/sky')
 local lights = reqscript('internal/torchlight/lights')
 local equip = reqscript('internal/torchlight/equip')
+local ui = reqscript('internal/torchlight/ui')
 
 local MOD_ID = 'torchlight'   -- must match [ID:...] in info.txt
 local HOOK = 'torchlight_switchboard'
 
-local BUILDING_CODES = { 'TORCHLIGHT_STAND', 'TORCHLIGHT_CAMPFIRE' }
+local BUILDING_CODES = { 'TORCHLIGHT_STAND', 'TORCHLIGHT_CAMPFIRE', 'TORCHLIGHT_LAMPPOST' }
 
 -- ==========================================
 -- LOG
@@ -234,6 +235,8 @@ local function start()
         pcall(lights.start, native.patch_lights)
         -- darkness-driven PickupEquipment for belt lanterns and torches (equip.lua)
         pcall(equip.start)
+        -- ensure HUD torch button and live-adjust dock are registered with overlay (ui.lua)
+        pcall(ui.ensure_overlay)
     end
 end
 
@@ -242,6 +245,7 @@ local function stop()
     S.active = false
     S.grant = nil
     S.grant_runs = 0
+    pcall(ui.close_all)
     pcall(equip.stop)
     pcall(sky.stop)
     pcall(lights.stop)
@@ -267,6 +271,8 @@ if dfhack.isMapLoaded() and df.global.gamemode == df.game_mode.DWARF and mod_act
     start()
 end
 
+OVERLAY_WIDGETS = ui.OVERLAY_WIDGETS
+
 -- ==========================================
 -- THE COMMAND
 -- ==========================================
@@ -280,7 +286,10 @@ if not S.active then
 end
 
 local args = { ... }
-if args[1] == 'on' or args[1] == 'off' then
+if args[1] == 'ui' or args[1] == 'gui' or args[1] == 'menu' then
+    ui.toggle_menu()
+    return
+elseif args[1] == 'on' or args[1] == 'off' then
     local ok, why = native.set_enabled(args[1] == 'on')
     if not ok then print('torchlight: not changed: ' .. tostring(why)) return end
     log('INFO', 'LIGHT', 'Lighting ' .. args[1] .. ' (typed).')
@@ -409,10 +418,15 @@ print(string.format('  lights: %d active (%d slots, stands from %s), %d in view,
     .. ' light %.1f us a frame (%.1f at most).',
     lcount or 0, st.light_count, tostring(lsource), st.lights_in_view, st.lit_cells_last, st.torch_radius, st.torch_rgb,
     st.fields_made, st.plans > 0 and st.light_us_total / st.plans or 0, st.light_us_max))
+local cnames = { [0] = 'unchecked', [1] = 'supported', [2] = 'UNSUPPORTED (using additive)' }
+print(string.format('  bloom: vibrancy %d%%, haze %d%%; custom blend %s.',
+    st.bloom_strength or 0, st.haze_strength or 0, cnames[st.bloom_custom_ok] or '?'))
 local fcount, ccount = lights.fires()
-print(string.format('  fires: %d burning (r%d 0x%06X), %d campfires (r%d 0x%06X). magma: %d cells in view,'
-    .. ' its glow reaching %d; radius %d, colour 0x%06X.',
+local lpcount = lights.lampposts()
+print(string.format('  fires: %d burning (r%d 0x%06X), %d campfires (r%d 0x%06X), %d lampposts (r%d 0x%06X).'
+    .. ' magma: %d cells in view, its glow reaching %d; radius %d, colour 0x%06X.',
     fcount, st.fire_radius, st.fire_rgb, ccount, st.campfire_radius, st.campfire_rgb,
+    lpcount, st.lamppost_radius, st.lamppost_rgb,
     st.magma_cells_last, st.glow_cells_last, st.magma_radius, st.magma_rgb))
 local scans, sends, ms_avg, ms_max = lights.cost()
 print(string.format('  light list (Lua): %d scans, %d sent; %.2f ms a scan (%.2f at most).',

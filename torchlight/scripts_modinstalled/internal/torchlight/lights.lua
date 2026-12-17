@@ -42,10 +42,26 @@
 -- seldom change); past GLOW_MAX glowing tiles an even sample glows, so a
 -- cavern full of them never lights up like a string of fairy lights.
 -- Glows come after the stands and before fires in the list.
+--
+-- LAYOUT 17-20 ENGINE NOTES (verified in DF 53.17):
+--   * 5 fixed slot regions in 32,768 slots (1..2048 fast dynamic, 2049..10240
+--     buildings/bridges/items/constructions, 10241..18432 veins, 18433..30720
+--     wild trees/shrubs/saplings, 30721..32768 wildfires), updated via
+--     native.patch_lights() with integer pos_key() (zero string churn).
+--   * Drawbridges: gate_flags flag is `raised` (not opened/closed). Raised
+--     bridges keep occupancy.building == 2 on empty river tiles and set 6
+--     (tile_building_occ.Impassable) only on the raised wall edge; retracted
+--     bridges have zero Impassable tiles. S.glow_bridges watches `raised`
+--     every 10 ticks for instant updates.
+--   * Containers: gated on it.flags.container (bit 6, verified in 0x1413E9A20)
+--     instead of #general_refs > 0.
+--   * Veins & wild plants: vein_blocks() pre-extracts glowing tile coords once
+--     skipping zero bitmask rows; sweeps time-slice via limit (0 = sync;
+--     never nil because Lua `sync and nil or SLICE` falls through to SLICE).
 -- ==========================================
 
 local SCAN_TICKS = 10
-local KIND_TORCH, KIND_FIRE, KIND_CAMPFIRE, KIND_HELD_TORCH, KIND_LANTERN = 1, 2, 3, 4, 5
+local KIND_TORCH, KIND_FIRE, KIND_CAMPFIRE, KIND_HELD_TORCH, KIND_LANTERN, KIND_LAMPPOST = 1, 2, 3, 4, 5, 6
 local KIND_PLANT_TREE, KIND_PLANT_SHRUB, KIND_PLANT_SAPLING, KIND_PLANT_WORKSHOP, KIND_PLANT_FURNITURE,
       KIND_PLANT_WALL, KIND_PLANT_FLOOR, KIND_PLANT_ITEM, KIND_PLANT_CONTAINER, KIND_PLANT_CARRIED =
       16, 17, 18, 19, 20, 21, 22, 23, 24, 25
@@ -55,7 +71,7 @@ local KIND_METAL_VEIN, KIND_METAL_WORKSHOP, KIND_METAL_FURNITURE, KIND_METAL_WAL
 local INORGANIC_MAT = df.builtin_mats.INORGANIC or 0
 local PLANT_1 = df.builtin_mats.PLANT_1
 local PLANT_LAST = df.builtin_mats.PLANT_200 or (PLANT_1 + 199)
-local VEIN_MAX = 2048
+local VEIN_MAX = 8192
 
 local native = reqscript('internal/torchlight/native')
 
@@ -69,14 +85,14 @@ local GLOW_EXTRA = {                     -- plant raw IDs that glow whatever the
     NETHER_CAP = true,                   -- vanilla glow
     SPORE_TREE = true,                   -- vanilla glow
 }
-local GLOW_MAX = 3072                    -- glowing wild plant tiles sent, at most
+local GLOW_MAX = 12288                   -- glowing wild plant tiles sent, at most
 local PLANT_SCAN_TICKS = 3600            -- ticks between wild plant sweeps (time-sliced)
 local PLANT_SLICE = 400                  -- plants checked per 10-tick step during a sweep
 local VEIN_SCAN_TICKS = 600              -- ticks between vein sweeps (time-sliced)
 local VEIN_SLICE = 80                    -- vein blocks checked per 10-tick step during a sweep
 local MAT_SCAN_TICKS = 300               -- ticks between building, bridge, item and construction scans
 local CARRIED_INV_TICKS = 100            -- ticks between full unit-inventory scans (positions still update every 10 ticks)
-local MAX_LIST = 8192                    -- the DLL's light list (5 fixed slot regions)
+local MAX_LIST = 32768                   -- the DLL's light list (5 fixed slot regions)
 
 -- DF's default 16 colours (data/init/colors.txt), index fg + 8 * bright.
 local PALETTE = {
@@ -90,12 +106,13 @@ _G.torchlight_lights = _G.torchlight_lights or { timer = nil, key = '', count = 
 local S = _G.torchlight_lights
 
 local function building_def_ids()
-    local stand, camp = nil, nil
+    local stand, camp, lamp = nil, nil, nil
     for _, d in ipairs(df.global.world.raws.buildings.workshops) do
         if d.code == 'TORCHLIGHT_STAND' then stand = d.id
-        elseif d.code == 'TORCHLIGHT_CAMPFIRE' then camp = d.id end
+        elseif d.code == 'TORCHLIGHT_CAMPFIRE' then camp = d.id
+        elseif d.code == 'TORCHLIGHT_LAMPPOST' then lamp = d.id end
     end
-    return stand, camp
+    return stand, camp, lamp
 end
 
 -- A raw colour (fg, bg, bright) as 0 to 1 channels, its brightest at 1:
@@ -591,7 +608,7 @@ end
 
 -- Workshops, furniture, walls, floors, loose items, container contents and
 -- revealed veins made from glowing plant or metal materials, scanned every MAT_SCAN_TICKS.
-local function scan_materials(stand_id, camp_id)
+local function scan_materials(stand_id, camp_id, lamp_id)
     local s = settings.get()
     local p_ws, p_furn = enabled_pair(s, 'plant_workshop'), enabled_pair(s, 'plant_furniture')
     local p_wall, p_floor = enabled_pair(s, 'plant_wall'), enabled_pair(s, 'plant_floor')
@@ -599,13 +616,13 @@ local function scan_materials(stand_id, camp_id)
     local m_ws, m_furn = enabled_pair(s, 'metal_workshop'), enabled_pair(s, 'metal_furniture')
     local m_wall, m_floor = enabled_pair(s, 'metal_wall'), enabled_pair(s, 'metal_floor')
     local m_item, m_cont = enabled_pair(s, 'metal_item'), enabled_pair(s, 'metal_container')
-    local out, seen = {}, {}
+    local out, seen, glow_bridges = {}, {}, {}
     local counts = {
         p_ws = 0, p_furn = 0, p_wall = 0, p_floor = 0, p_item = 0, p_cont = 0,
         m_ws = 0, m_furn = 0, m_wall = 0, m_floor = 0, m_item = 0, m_cont = 0,
     }
     local function add(x, y, z, kind, hue, tag)
-        if x < 0 or #out >= 1536 then return end
+        if x < 0 or #out >= 8192 then return end
         local sk = seen[kind]
         if not sk then sk = {}; seen[kind] = sk end
         local pk = pos_key(x, y, z)
@@ -627,7 +644,9 @@ local function scan_materials(stand_id, camp_id)
                 if df.building_actual:is_instance(b) and b:getBuildStage() >= b:getMaxBuildStage() then
                     local bt = b:getType()
                     local is_light_b = bt == bt_ws
-                        and ((stand_id and b.custom_type == stand_id) or (camp_id and b.custom_type == camp_id))
+                        and ((stand_id and b.custom_type == stand_id)
+                            or (camp_id and b.custom_type == camp_id)
+                            or (lamp_id and b.custom_type == lamp_id))
                     if not is_light_b then
                         local is_ws = bt == bt_ws or bt == bt_fur
                         local is_bridge = bt == bt_bridge
@@ -654,33 +673,35 @@ local function scan_materials(stand_id, camp_id)
                             end
                             if phue or mhue then
                                 if is_bridge then
-                                    local closed, dir = false, bdir.Retracting
-                                    pcall(function()
-                                        closed = b.gate_flags.closed == true
-                                        dir = b.direction
-                                    end)
-                                    if not closed then
+                                    local raised = false
+                                    local ok_r, rv = pcall(function() return b.gate_flags.raised end)
+                                    if ok_r then raised = (rv == true) end
+                                    glow_bridges[#glow_bridges + 1] = { id = b.id, raised = raised }
+                                    if not raised then
                                         for x = b.x1, b.x2 do
                                             for y = b.y1, b.y2 do
                                                 if phue and p_floor then add(x, y, b.z, KIND_PLANT_FLOOR, phue, 'p_floor') end
                                                 if mhue and m_floor then add(x, y, b.z, KIND_METAL_FLOOR, mhue, 'm_floor') end
                                             end
                                         end
-                                    elseif dir ~= bdir.Retracting then
-                                        local function add_wall_tile(x, y)
-                                            if phue and p_wall then add(x, y, b.z, KIND_PLANT_WALL, phue, 'p_wall') end
-                                            if mhue and m_wall then add(x, y, b.z, KIND_METAL_WALL, mhue, 'm_wall') end
-                                            local tt_up = dfhack.maps.getTileType(x, y, b.z + 1)
-                                            local s_up = tt_up and df.tiletype.attrs[tt_up].shape
-                                            if s_up and df.tiletype_shape.attrs[s_up].basic_shape ~= wall_basic then
-                                                if phue and p_wall then add(x, y, b.z + 1, KIND_PLANT_WALL, phue, 'p_wall') end
-                                                if mhue and m_wall then add(x, y, b.z + 1, KIND_METAL_WALL, mhue, 'm_wall') end
+                                    else
+                                        local occ_imp = df.tile_building_occ.Impassable
+                                        for x = b.x1, b.x2 do
+                                            for y = b.y1, b.y2 do
+                                                local blk = dfhack.maps.getTileBlock(x, y, b.z)
+                                                local occ = blk and (blk.occupancy[x & 15][y & 15].building or 0) or 0
+                                                if occ == occ_imp then
+                                                    if phue and p_wall then add(x, y, b.z, KIND_PLANT_WALL, phue, 'p_wall') end
+                                                    if mhue and m_wall then add(x, y, b.z, KIND_METAL_WALL, mhue, 'm_wall') end
+                                                    local tt_up = dfhack.maps.getTileType(x, y, b.z + 1)
+                                                    local s_up = tt_up and df.tiletype.attrs[tt_up].shape
+                                                    if s_up and df.tiletype_shape.attrs[s_up].basic_shape ~= wall_basic then
+                                                        if phue and p_wall then add(x, y, b.z + 1, KIND_PLANT_WALL, phue, 'p_wall') end
+                                                        if mhue and m_wall then add(x, y, b.z + 1, KIND_METAL_WALL, mhue, 'm_wall') end
+                                                    end
+                                                end
                                             end
                                         end
-                                        if dir == bdir.Left then for y = b.y1, b.y2 do add_wall_tile(b.x1, y) end
-                                        elseif dir == bdir.Right then for y = b.y1, b.y2 do add_wall_tile(b.x2, y) end
-                                        elseif dir == bdir.Up then for x = b.x1, b.x2 do add_wall_tile(x, b.y1) end
-                                        elseif dir == bdir.Down then for x = b.x1, b.x2 do add_wall_tile(x, b.y2) end end
                                     end
                                 elseif is_road then
                                     local r = b.room
@@ -703,15 +724,21 @@ local function scan_materials(stand_id, camp_id)
                                     if phue and p_floor then add(b.centerx, b.centery, b.z, KIND_PLANT_FLOOR, phue, 'p_floor') end
                                     if mhue and m_floor then add(b.centerx, b.centery, b.z, KIND_METAL_FLOOR, mhue, 'm_floor') end
                                 else
-                                    if phue then
-                                        add(b.centerx, b.centery, b.z,
-                                            is_ws and KIND_PLANT_WORKSHOP or KIND_PLANT_FURNITURE, phue,
-                                            is_ws and 'p_ws' or 'p_furn')
-                                    end
-                                    if mhue then
-                                        add(b.centerx, b.centery, b.z,
-                                            is_ws and KIND_METAL_WORKSHOP or KIND_METAL_FURNITURE, mhue,
-                                            is_ws and 'm_ws' or 'm_furn')
+                                    local pk = is_ws and KIND_PLANT_WORKSHOP or KIND_PLANT_FURNITURE
+                                    local pt = is_ws and 'p_ws' or 'p_furn'
+                                    local mk = is_ws and KIND_METAL_WORKSHOP or KIND_METAL_FURNITURE
+                                    local mt = is_ws and 'm_ws' or 'm_furn'
+                                    local area = (b.x2 - b.x1 + 1) * (b.y2 - b.y1 + 1)
+                                    if area > 1 and area <= 25 then
+                                        for x = b.x1, b.x2 do
+                                            for y = b.y1, b.y2 do
+                                                if phue then add(x, y, b.z, pk, phue, pt) end
+                                                if mhue then add(x, y, b.z, mk, mhue, mt) end
+                                            end
+                                        end
+                                    else
+                                        if phue then add(b.centerx, b.centery, b.z, pk, phue, pt) end
+                                        if mhue then add(b.centerx, b.centery, b.z, mk, mhue, mt) end
                                     end
                                 end
                             end
@@ -826,7 +853,7 @@ local function scan_materials(stand_id, camp_id)
             end
         end)
     end
-    return out, counts
+    return out, counts, glow_bridges
 end
 
 local function candidates()
@@ -835,10 +862,10 @@ local function candidates()
     return df.global.world.buildings.all, 'all'
 end
 
--- Region 1 (1..512): torch stands, campfires, carried lights (every 10 ticks).
-local function scan_fast(stand_id, camp_id)
-    local out, camps = {}, 0
-    if stand_id or camp_id then
+-- Region 1 (1..2048): torch stands, lampposts, campfires, carried lights (every 10 ticks).
+local function scan_fast(stand_id, camp_id, lamp_id)
+    local out, camps, lamps = {}, 0, 0
+    if stand_id or camp_id or lamp_id then
         local list, source = candidates()
         S.source = source
         for _, b in ipairs(list) do
@@ -848,11 +875,13 @@ local function scan_fast(stand_id, camp_id)
                 end
                 if stand_id and b.custom_type == stand_id then return KIND_TORCH end
                 if camp_id and b.custom_type == camp_id then return KIND_CAMPFIRE end
+                if lamp_id and b.custom_type == lamp_id then return KIND_LAMPPOST end
                 return nil
             end)
             if ok and kind then
                 out[#out + 1] = { b.centerx, b.centery, b.z, kind }
-                if kind == KIND_CAMPFIRE then camps = camps + 1 end
+                if kind == KIND_CAMPFIRE then camps = camps + 1
+                elseif kind == KIND_LAMPPOST then lamps = lamps + 1 end
             end
         end
     end
@@ -864,6 +893,7 @@ local function scan_fast(stand_id, camp_id)
         end
     end)
     S.campfires = camps
+    S.lampposts = lamps
     local ok_c, carried, ccounts = pcall(scan_carried)
     if ok_c and carried then
         S.carried_counts = ccounts
@@ -968,21 +998,38 @@ local function update(patch_fn, sync)
     if not S.regions then return end
     local r_fast, r_mat, r_vein, r_plant, r_fire =
         S.regions[1], S.regions[2], S.regions[3], S.regions[4], S.regions[5]
-    local stand_id, camp_id = building_def_ids()
+    local stand_id, camp_id, lamp_id = building_def_ids()
     local dirty = {}
 
     -- Region 1: fast dynamic lights (every 10 ticks; carried inventory rebuilt every 100 ticks)
-    local ok_f, flist = pcall(scan_fast, stand_id, camp_id)
+    local ok_f, flist = pcall(scan_fast, stand_id, camp_id, lamp_id)
     if ok_f and flist then
         local ch, a, b = place_region(r_fast, flist)
         if ch then dirty[#dirty + 1] = { a, b, r_fast.slots } end
     end
 
+    -- Fast watch: if any glowing bridge raised/lowered/retracted/disappeared, trigger immediate rescan.
+    if not sync and S.glow_bridges and #S.glow_bridges > 0 then
+        for _, gb in ipairs(S.glow_bridges) do
+            local b = df.building.find(gb.id)
+            local changed = not b
+            if b then
+                local ok_r, rv = pcall(function() return b.gate_flags.raised end)
+                if ok_r and (rv == true) ~= gb.raised then changed = true end
+            end
+            if changed then
+                S.mat_ticks = 0
+                break
+            end
+        end
+    end
+
     -- Region 2: buildings, bridges, roads, items, containers & constructions (every MAT_SCAN_TICKS)
     if sync or not S.mats_ready or (S.mat_ticks or 0) <= 0 then
-        local ok_m, found, counts = pcall(scan_materials, stand_id, camp_id)
+        local ok_m, found, counts, bridges = pcall(scan_materials, stand_id, camp_id, lamp_id)
         S.mats_ready = true
         S.mat_counts = ok_m and counts or {}
+        S.glow_bridges = ok_m and bridges or {}
         S.mat_ticks = MAT_SCAN_TICKS
         local ch, a, b = place_region(r_mat, ok_m and found or {})
         if ch then dirty[#dirty + 1] = { a, b, r_mat.slots } end
@@ -1078,18 +1125,18 @@ function start(patch_fn)
     stop()
     S.patch = patch_fn or native.patch_lights
     S.regions = {
-        make_region(1, 512),         -- fast: stands, campfires, carried lights
-        make_region(513, 2048),      -- medium: buildings, bridges, roads, items, containers, constructions
-        make_region(2049, 4096),     -- veins: revealed glowing metal veins and spires
-        make_region(4097, 7168),     -- wild: cavern trees, shrubs, saplings
-        make_region(7169, MAX_LIST), -- fires
+        make_region(1, 2048),         -- fast: stands, campfires, carried lights
+        make_region(2049, 10240),     -- medium: workshops, furniture, bridges, roads, items, containers, constructions
+        make_region(10241, 18432),    -- veins: revealed glowing metal veins and spires
+        make_region(18433, 30720),    -- wild: cavern trees, shrubs, saplings
+        make_region(30721, MAX_LIST), -- fires
     }
     S.count = 0
     S.scans, S.sends, S.ms_total, S.ms_max = 0, 0, 0, 0
     S.glow_raws, S.glow_metals, S.vein_blocks, S.item_defs_checked = nil, nil, nil, nil
     S.torch_sub, S.lantern_sub = nil, nil
     S.plants, S.plant_sweep, S.vein_sweep, S.lit_units = nil, nil, nil, nil
-    S.mats_ready, S.mat_counts, S.carried_counts, S.wild_counts = nil, nil, nil, nil
+    S.mats_ready, S.mat_counts, S.carried_counts, S.wild_counts, S.glow_bridges = nil, nil, nil, nil, nil
     S.vein_found, S.vein_sent = 0, 0
     S.mat_ticks, S.vein_ticks, S.plant_ticks, S.carried_inv_ticks = 0, 0, 0, 0
     S.plant_filter_dirty = true
@@ -1126,6 +1173,10 @@ end
 -- Fires and campfires in the last scan.
 function fires()
     return S.fires or 0, S.campfires or 0
+end
+
+function lampposts()
+    return S.lampposts or 0
 end
 
 -- The Lua side's cost: scans, sends, ms a scan on average and at most.

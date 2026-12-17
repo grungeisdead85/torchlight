@@ -21,7 +21,7 @@
 -- ==========================================
 -- Same offsets as the DLL's struct Block. Change one side, change the
 -- other, and raise LAYOUT in both.
-local LAYOUT = 17
+local LAYOUT = 20
 local OFF = {
     magic = 0, layout = 8, enabled = 12, install = 16, hooked = 20, install_failed = 24,
     change = 28, change_done = 32, map_ready = 36,
@@ -50,20 +50,27 @@ local OFF = {
     force_phase = 2544, force_moon = 2548, force_cover = 2552, torch_radius = 2556, torch_rgb = 2560,
     light_count = 2564, light_serial = 2568, lights_in_view = 2572, lit_cells_last = 2576, fields_made = 2580,
     light_us_total = 2584, light_us_max = 2592, tt_block = 2600, lights = 4648,
-    -- layout 6 (layout 13: everything from here moved 65536 bytes, the light list now 8192 long)
-    season_swing = 135720, sunrise_at = 135724, sunset_at = 135728,
-    -- layout 7
-    magma_mask = 135736, magma_radius = 135740, magma_rgb = 135744, fire_radius = 135748, fire_rgb = 135752,
-    magma_cells_last = 135756, glow_cells_last = 135760,
-    -- layout 17
-    held_torch_radius = 135764, held_torch_rgb = 135768,
-    lantern_radius = 135772, lantern_rgb = 135776,
-    campfire_radius = 135780, campfire_rgb = 135784,
-    mat_radius = 135788,   -- uint32[18]: 0..9 plant_*, 10..17 metal_*
-    mat_gain = 135860,     -- uint32[18]
+    -- layout 19 (lights[32768] = 524288 bytes from 4648 -> 528936)
+    season_swing = 528936, sunrise_at = 528940, sunset_at = 528944,
+    magma_mask = 528952, magma_radius = 528956, magma_rgb = 528960, fire_radius = 528964, fire_rgb = 528968,
+    magma_cells_last = 528972, glow_cells_last = 528976,
+    held_torch_radius = 528980, held_torch_rgb = 528984,
+    lantern_radius = 528988, lantern_rgb = 528992,
+    campfire_radius = 528996, campfire_rgb = 529000,
+    mat_radius = 529004,   -- uint32[18]: 0..9 plant_*, 10..17 metal_*
+    mat_gain = 529076,     -- uint32[18]
+    bloom_strength = 529148,
+    haze_strength = 529152,
+    bloom_custom_ok = 529156,
+    off_occupancy = 529160,
+    occ_bldg_mask = 529164,
+    occ_bldg_shift = 529168,
+    -- layout 20
+    lamppost_radius = 529172,
+    lamppost_rgb = 529176,
 }
 local MAT_KINDS = 18
-local MAX_LIGHTS = 8192   -- the DLL's light list (MAX_LIGHTS), 16 bytes a light: x, y, z, kind kind
+local MAX_LIGHTS = 32768  -- the DLL's light list (MAX_LIGHTS), 16 bytes a light: x, y, z, kind
 local CLASS_BYTES = 64
 local TT_TABLE = 2048
 
@@ -221,6 +228,20 @@ function start(settings_dll)
     poke('uint64_t', base + OFF.z_count_block, addr_of(map:_field('z_count_block')))
     poke('uint32_t', base + OFF.off_tiletype, addr_of(blk:_field('tiletype')) - bbase)
     poke('uint32_t', base + OFF.off_designation, addr_of(blk:_field('designation')) - bbase)
+    local oko, oref = pcall(function() return blk:_field('occupancy') end)
+    poke('uint32_t', base + OFF.off_occupancy, (oko and oref) and (addr_of(oref) - bbase) or 0)
+    local okb, bmask, bshift = pcall(function()
+        local raw = df.new('uint32_t')
+        raw.value = 0
+        df.reinterpret_cast(df.tile_occupancy, addr_of(raw)).building = 7
+        local full = raw.value
+        df.delete(raw)
+        local tmp, sh = full, 0
+        while tmp ~= 0 and (tmp & 1) == 0 do tmp = tmp >> 1; sh = sh + 1 end
+        return full, sh
+    end)
+    poke('uint32_t', base + OFF.occ_bldg_mask, (okb and bmask and bmask ~= 0) and bmask or 7)
+    poke('uint32_t', base + OFF.occ_bldg_shift, (okb and bshift) or 0)
     -- (fallbacks: df-structures' tile_designation, hidden bit 9, outside bit 16)
     poke('uint32_t', base + OFF.outside_mask, designation_mask('outside', 0x10000))
     poke('uint32_t', base + OFF.hidden_mask, designation_mask('hidden', 0x200))
@@ -308,6 +329,10 @@ function send_settings(s)
             if s[22][i] then poke('uint32_t', base + OFF.mat_gain + (i - 1) * 4, s[22][i]) end
         end
     end
+    if s[23] ~= nil then poke('uint32_t', base + OFF.bloom_strength, s[23]) end
+    if s[24] ~= nil then poke('uint32_t', base + OFF.haze_strength, s[24]) end
+    if s[25] ~= nil then poke('uint32_t', base + OFF.lamppost_radius, s[25]) end
+    if s[26] ~= nil then poke('uint32_t', base + OFF.lamppost_rgb, s[26]) end
     return true
 end
 
@@ -462,7 +487,9 @@ function status()
                          'lit_cells_last', 'fields_made', 'season_swing', 'sunrise_at', 'sunset_at',
                          'magma_radius', 'magma_rgb', 'fire_radius', 'fire_rgb', 'magma_cells_last',
                          'glow_cells_last', 'held_torch_radius', 'held_torch_rgb',
-                         'lantern_radius', 'lantern_rgb', 'campfire_radius', 'campfire_rgb' }) do
+                         'lantern_radius', 'lantern_rgb', 'lamppost_radius', 'lamppost_rgb',
+                         'campfire_radius', 'campfire_rgb',
+                         'bloom_strength', 'haze_strength', 'bloom_custom_ok' }) do
         s[k] = peek('uint32_t', base + OFF[k])
     end
     s.mat_radius, s.mat_gain = {}, {}

@@ -1,7 +1,24 @@
 // torchlight_dll.cpp
 // =====================================================================
 // TORCHLIGHT'S NATIVE LIGHTING HOOK
-// DLL, layout 6: STAGE 5B, torch light, forcing, and the seasons' day length
+// DLL, layout 20: 32,768 z-culled lights, overbright bloom + haze, bridge
+// occupancy, cloud-driven dawn/dusk twilight, 18 material forms, lampposts.
+//
+// VERIFIED ENGINE NOTES (Layouts 7-20, DF 53.17):
+//   * Overbright bloom: SDL_ComposeCustomBlendMode(DST_COLOR=7, ONE=2,
+//     OP_ADD=1, ZERO=1, ONE=2, OP_ADD=1) -> dstRGB = dstRGB*(1+srcRGB).
+//     Pure black undug rock (dst=0) stays pitch black (zero bleed). Optional
+//     haze_strength adds SDL_BLENDMODE_ADD capped at ADD_HAZE_MAX = 60.
+//   * Viewport z-culling: plan() builds a 16-bit z_present mask of visible
+//     depth offsets; light_cells() skips off-level lights before touching
+//     fields or light_hidden(), allowing MAX_LIGHTS = 32,768 cheaply.
+//   * Open-space bridges/grates/hatches: leave tiletype == OpenSpace.
+//     cell_class() stops downward walk when map_block.occupancy.building >= 2
+//     (ignoring 0=None, 1=Planned) so bridges light on their own z-level.
+//   * Twilight & clouds: dawn (phase < 0.5) uses cold blue stops, dusk uses
+//     warm amber-orange; cloud cover shifts both toward pink (0.5) and purple
+//     (1.0) with TWILIGHT_CLOUD_MUTES = 0.15; clouds_milli scales daytime dim
+//     (up to 80%), moonlight hiding (90%), and clear-sky night dimming.
 // =====================================================================
 // WHAT: a standalone DLL that DF loads through its dfhooks chain loader
 // (any dfhooks_<name>.dll in DF's folder), the same way Detailed Weather's
@@ -233,7 +250,7 @@
 // =====================================================================
 // CONSTANTS
 // =====================================================================
-static const uint32_t LAYOUT = 17;
+static const uint32_t LAYOUT = 20;
 static const size_t TILE_SLOT = 4;      // renderer::update_viewport_tile(vp, x, y)
 static const size_t ALL_SLOT = 6;       // renderer::update_all(): the UI, last thing in display()
 static const size_t RENDER_SLOT = 13;   // renderer::render (present), only checked, never patched
@@ -244,10 +261,11 @@ static const int32_t MOST_LEVELS = 4096;
 static const int MOST_DEPTH = 8;        // levels below the view walked down through open tiles
 static const int MOST_LOWER = 16;       // lower viewports looked at, at most
 static const int TT_TABLE = 2048;       // tiletype numbers the open table covers
-static const int MAX_LIGHTS = 8192;     // lights in the list, at most
+static const int MAX_LIGHTS = 32768;    // lights in the list, at most
 static const int MOST_RADIUS = 20;      // a torch's or fire's radius, at most (tiles)
 static const int MOST_GLOW = 12;        // magma's glow, at most (tiles)
-static const int KIND_TORCH = 1, KIND_FIRE = 2, KIND_CAMPFIRE = 3, KIND_HELD_TORCH = 4, KIND_LANTERN = 5;
+static const int KIND_TORCH = 1, KIND_FIRE = 2, KIND_CAMPFIRE = 3, KIND_HELD_TORCH = 4, KIND_LANTERN = 5,
+                 KIND_LAMPPOST = 6;
 static const int KIND_MAT_BASE = 16, MAT_KINDS = 18;   // 16..25 plant_*, 26..33 metal_* (16 = wild trees)
                                         // in kind's low byte; material glows carry RGB in the upper 24 bits
 static const int MOST_GLOW_RADIUS = 12; // a glowing plant's radius, at most (tiles)
@@ -255,27 +273,70 @@ static const double MIDSUMMER_DAY = 126.0;   // SEASONS: 15 Malachite, from 0 at
 static const double DAYS_PER_YEAR = 336.0;
 static const int FIELD_SIDE = 2 * MOST_RADIUS + 1;
 static const int FIELD_REFRESH = 100;   // plans between two makings of the same light's field
-static const int SDL_BLENDMODE_ADD = 0x2;   // dst = src + dst (src alpha 255): soft bloom for point lights
+static const int SDL_BLENDMODE_ADD = 0x2;   // dst = src + dst (src alpha 255): fallback bloom
 static const int SDL_BLENDMODE_MUL = 0x8;   // SDL 2.0.12+: dst = src * dst (src alpha 255)
-static const uint32_t ADD_BLOOM = 60;       // additive glow strength out of 255 (~23%, scaled by darkness)
+static const uint32_t ADD_HAZE_MAX = 60;    // additive haze ceiling out of 255 at haze_strength = 100
 static const int64_t TICKS_PER_YEAR = 403200;
 
 enum : uint8_t { CLS_SKY = 0, CLS_UNDER = 1, CLS_COVERED = 2 };
 // TWILIGHT's spectrum: at each daylight, the tint at full strength (r, g, b
 // as fractions); straight lines between.
 struct Stop { double day, r, g, b; };
-static const Stop TWILIGHT_STOPS[] = {
-    {0.00, 1.00, 1.00, 1.00},   // night: the moon's own colour, untouched
-    {0.12, 0.78, 0.66, 1.00},   // violet: the sky first lightening
-    {0.35, 1.00, 0.62, 0.62},   // rose
-    {0.55, 1.00, 0.72, 0.46},   // orange
-    {0.80, 1.00, 0.90, 0.74},   // gold
+// Clear-sky sunrise (cold steel-blue / icy morning) vs clear-sky sunset (warm amber-orange).
+static const Stop DAWN_STOPS[] = {
+    {0.00, 1.00, 1.00, 1.00},   // night
+    {0.15, 0.46, 0.62, 1.00},   // cold pre-dawn slate blue
+    {0.35, 0.60, 0.74, 1.00},   // crisp icy dawn blue
+    {0.55, 0.78, 0.84, 1.00},   // cool pale morning blue
+    {0.80, 0.92, 0.94, 0.98},   // crisp morning light
     {1.00, 1.00, 1.00, 1.00},   // day
+};
+static const Stop DUSK_STOPS[] = {
+    {0.00, 1.00, 1.00, 1.00},   // night
+    {0.15, 0.84, 0.42, 0.88},   // deep dusk violet
+    {0.35, 1.00, 0.42, 0.32},   // deep crimson-orange
+    {0.55, 1.00, 0.52, 0.16},   // vivid sunset orange
+    {0.80, 1.00, 0.78, 0.42},   // warm golden hour
+    {1.00, 1.00, 1.00, 1.00},   // day
+};
+// Partly cloudy (cover = 0.5): rosy-pink sunrise and warm magenta-pink sunset.
+static const Stop PINK_DAWN_STOPS[] = {
+    {0.00, 1.00, 1.00, 1.00},
+    {0.15, 0.74, 0.46, 1.00},
+    {0.35, 0.96, 0.48, 0.86},
+    {0.55, 1.00, 0.54, 0.78},
+    {0.80, 1.00, 0.78, 0.88},
+    {1.00, 1.00, 1.00, 1.00},
+};
+static const Stop PINK_DUSK_STOPS[] = {
+    {0.00, 1.00, 1.00, 1.00},
+    {0.15, 0.88, 0.38, 0.86},
+    {0.35, 1.00, 0.38, 0.64},
+    {0.55, 1.00, 0.46, 0.62},
+    {0.80, 1.00, 0.72, 0.74},
+    {1.00, 1.00, 1.00, 1.00},
+};
+// Overcast (cover = 1.0): cold indigo-purple sunrise and deep plum-violet sunset.
+static const Stop PURPLE_DAWN_STOPS[] = {
+    {0.00, 1.00, 1.00, 1.00},
+    {0.15, 0.54, 0.38, 1.00},
+    {0.35, 0.62, 0.36, 1.00},
+    {0.55, 0.68, 0.44, 1.00},
+    {0.80, 0.80, 0.68, 1.00},
+    {1.00, 1.00, 1.00, 1.00},
+};
+static const Stop PURPLE_DUSK_STOPS[] = {
+    {0.00, 1.00, 1.00, 1.00},
+    {0.15, 0.70, 0.30, 0.96},
+    {0.35, 0.78, 0.30, 0.94},
+    {0.55, 0.82, 0.36, 0.92},
+    {0.80, 0.88, 0.64, 0.96},
+    {1.00, 1.00, 1.00, 1.00},
 };
 static const double MOON_PERIOD_DAYS = 336.0 / 13.0;
 static const double MOON_FULL_DAY = 24.0;      // 25 Granite, counted from 0
-static const double MOON_CLOUD_HIDES = 0.85;   // full cloud hides this much of the moon
-static const double TWILIGHT_CLOUD_MUTES = 0.75;   // and mutes this much of the twilight's colour
+static const double MOON_CLOUD_HIDES = 0.90;   // full cloud at clouds=100 hides this much of the moon
+static const double TWILIGHT_CLOUD_MUTES = 0.15;   // overcast shifts hue to purple instead of greying out
 static const double COVER_TAU_TICKS = 1200;    // a game day: the cover goes about 2/3 of the way to a new target
 
 // =====================================================================
@@ -394,30 +455,37 @@ struct Block {
     double   light_us_max;      // 2592
     uint8_t  tt_block[TT_TABLE];// 2600 Lua: 1 where a tile stops light (basic shape Wall)
     struct Light { int32_t x, y, z; uint32_t kind; } lights[MAX_LIGHTS];   // 4648 (KIND_*: torch stand, fire, campfire)
-    // ---- LAYOUT 6 (shifted +65536 in layout 13 for 8192 lights) ----
-    uint32_t season_swing;      // 135720 Lua: SEASONS, the day's share swings this much each way, in thousandths
-    uint32_t sunrise_at;        // 135724 DLL: today's sunrise, thousandths of the cycle from midnight
-    uint32_t sunset_at;         // 135728 DLL: today's sunset
-    uint32_t pad8;              // 135732
-    // ---- LAYOUT 7 ----
-    uint32_t magma_mask;        // 135736 Lua: the designation's liquid_type bit (set: magma)
-    uint32_t magma_radius;      // 135740 Lua: tiles magma's glow reaches (MAGMA), 0 none
-    uint32_t magma_rgb;         // 135744 Lua: magma's light at its brightest, 0xRRGGBB
-    uint32_t fire_radius;       // 135748 Lua: tiles a fire's light reaches (FIRES)
-    uint32_t fire_rgb;          // 135752 Lua: a fire's light at its brightest
-    uint32_t magma_cells_last;  // 135756 DLL: cells showing magma in the last plan
-    uint32_t glow_cells_last;   // 135760 DLL: cells magma's glow reached in the last plan
-    // ---- LAYOUT 17 ----
-    uint32_t held_torch_radius; // 135764 Lua: equipped off-hand torch (0 none)
-    uint32_t held_torch_rgb;    // 135768
-    uint32_t lantern_radius;    // 135772 Lua: worn belt lantern (0 none)
-    uint32_t lantern_rgb;       // 135776
-    uint32_t campfire_radius;   // 135780 Lua: campfire radius (0 none)
-    uint32_t campfire_rgb;      // 135784 Lua: campfire light at its brightest (torch hue)
-    uint32_t mat_radius[MAT_KINDS]; // 135788 Lua: 0..9 plant_*, 10..17 metal_*
-    uint32_t mat_gain[MAT_KINDS];   // 135860 Lua: strength 0..300 for each
-    uint32_t pad17;             // 135932
-};                              // 135936 bytes
+    // ---- LAYOUT 19 (lights[32768] = 524288 bytes from 4648 -> 528936) ----
+    uint32_t season_swing;      // 528936 Lua: SEASONS, the day's share swings this much each way, in thousandths
+    uint32_t sunrise_at;        // 528940 DLL: today's sunrise, thousandths of the cycle from midnight
+    uint32_t sunset_at;         // 528944 DLL: today's sunset
+    uint32_t pad8;              // 528948
+    uint32_t magma_mask;        // 528952 Lua: the designation's liquid_type bit (set: magma)
+    uint32_t magma_radius;      // 528956 Lua: tiles magma's glow reaches (MAGMA), 0 none
+    uint32_t magma_rgb;         // 528960 Lua: magma's light at its brightest, 0xRRGGBB
+    uint32_t fire_radius;       // 528964 Lua: tiles a fire's light reaches (FIRES)
+    uint32_t fire_rgb;          // 528968 Lua: a fire's light at its brightest
+    uint32_t magma_cells_last;  // 528972 DLL: cells showing magma in the last plan
+    uint32_t glow_cells_last;   // 528976 DLL: cells magma's glow reached in the last plan
+    uint32_t held_torch_radius; // 528980 Lua: equipped off-hand torch (0 none)
+    uint32_t held_torch_rgb;    // 528984
+    uint32_t lantern_radius;    // 528988 Lua: worn belt lantern (0 none)
+    uint32_t lantern_rgb;       // 528992
+    uint32_t campfire_radius;   // 528996 Lua: campfire radius (0 none)
+    uint32_t campfire_rgb;      // 529000 Lua: campfire light at its brightest (torch hue)
+    uint32_t mat_radius[MAT_KINDS]; // 529004 Lua: 0..9 plant_*, 10..17 metal_*
+    uint32_t mat_gain[MAT_KINDS];   // 529076 Lua: strength 0..300 for each
+    uint32_t bloom_strength;    // 529148 Lua: 0..100 overbright vibrancy dst*(1+src)
+    uint32_t haze_strength;     // 529152 Lua: 0..100 additive atmospheric haze dst+src
+    uint32_t bloom_custom_ok;   // 529156 DLL: 0 unchecked, 1 supported, 2 unsupported
+    uint32_t off_occupancy;     // 529160 Lua: map_block.occupancy (uint32 [16][16], x major)
+    uint32_t occ_bldg_mask;     // 529164 Lua: tile_occupancy.building bitmask
+    uint32_t occ_bldg_shift;    // 529168 Lua: tile_occupancy.building bit shift
+    // ---- LAYOUT 20 ----
+    uint32_t lamppost_radius;   // 529172 Lua: built lamppost radius (0 none)
+    uint32_t lamppost_rgb;      // 529176 Lua: built lamppost light at its brightest (lantern hue)
+    uint32_t pad20;             // 529180
+};                              // 529184 bytes
 #pragma pack(pop)
 
 static_assert(offsetof(Block, map_ready) == 36, "Block layout");
@@ -439,12 +507,15 @@ static_assert(offsetof(Block, force_phase) == 2544, "Block layout");
 static_assert(offsetof(Block, light_us_total) == 2584, "Block layout");
 static_assert(offsetof(Block, tt_block) == 2600, "Block layout");
 static_assert(offsetof(Block, lights) == 4648, "Block layout");
-static_assert(offsetof(Block, season_swing) == 135720, "Block layout");
-static_assert(offsetof(Block, magma_mask) == 135736, "Block layout");
-static_assert(offsetof(Block, held_torch_radius) == 135764, "Block layout");
-static_assert(offsetof(Block, mat_radius) == 135788, "Block layout");
-static_assert(offsetof(Block, mat_gain) == 135860, "Block layout");
-static_assert(sizeof(Block) == 135936, "Block layout");
+static_assert(offsetof(Block, season_swing) == 528936, "Block layout");
+static_assert(offsetof(Block, magma_mask) == 528952, "Block layout");
+static_assert(offsetof(Block, held_torch_radius) == 528980, "Block layout");
+static_assert(offsetof(Block, mat_radius) == 529004, "Block layout");
+static_assert(offsetof(Block, mat_gain) == 529076, "Block layout");
+static_assert(offsetof(Block, bloom_strength) == 529148, "Block layout");
+static_assert(offsetof(Block, off_occupancy) == 529160, "Block layout");
+static_assert(offsetof(Block, lamppost_radius) == 529172, "Block layout");
+static_assert(sizeof(Block) == 529184, "Block layout");
 
 static Block g_block;   // zeroed at load: nothing happens until Lua fills it
 static Block& B = g_block;
@@ -499,9 +570,13 @@ static_assert(sizeof(Vertex) == 20, "SDL_Vertex layout");
 typedef int (*sdl_set_blend_fn)(void* r, int mode);
 typedef int (*sdl_get_blend_fn)(void* r, int* mode);
 typedef int (*sdl_geometry_fn)(void* r, void* tex, const Vertex* v, int nv, const int* idx, int ni);
+typedef int (*sdl_compose_blend_fn)(int sc, int dc, int co, int sa, int da, int ao);
 static sdl_set_blend_fn SDL_SetRenderDrawBlendMode_ = nullptr;
 static sdl_get_blend_fn SDL_GetRenderDrawBlendMode_ = nullptr;
 static sdl_geometry_fn  SDL_RenderGeometry_ = nullptr;
+static int      g_overbright_mode = 0;
+static uint32_t g_overbright_state = 0;      // 0 unchecked, 1 supported, 2 unsupported
+static uint32_t g_drawn_bloom_s = 0xFFFFFFFF, g_drawn_haze_s = 0xFFFFFFFF;
 static Vertex g_verts[MAX_CELLS * 4];
 static int    g_idx[MAX_CELLS * 6];     // two triangles a cell, the same pattern for every cell
 
@@ -570,6 +645,14 @@ static bool find_sdl() {
     SDL_SetRenderDrawBlendMode_ = (sdl_set_blend_fn)(void*)GetProcAddress(sdl, "SDL_SetRenderDrawBlendMode");
     SDL_GetRenderDrawBlendMode_ = (sdl_get_blend_fn)(void*)GetProcAddress(sdl, "SDL_GetRenderDrawBlendMode");
     SDL_RenderGeometry_ = (sdl_geometry_fn)(void*)GetProcAddress(sdl, "SDL_RenderGeometry");
+    sdl_compose_blend_fn compose = (sdl_compose_blend_fn)(void*)GetProcAddress(sdl, "SDL_ComposeCustomBlendMode");
+    if (compose) {
+        // dstRGB = dstRGB * (1 + srcRGB), dstA = dstA (DST_COLOR=7, ONE=2, ZERO=1, OP_ADD=1)
+        g_overbright_mode = compose(0x7, 0x2, 0x1, 0x1, 0x2, 0x1);
+    } else {
+        g_overbright_state = 2;
+        B.bloom_custom_ok = 2;
+    }
     for (int k = 0; k < MAX_CELLS; k++) {
         int* p = g_idx + k * 6;
         const int v = k * 4;   // vertices TL, TR, BL, BR
@@ -621,13 +704,14 @@ static double smoothstep(double t) {
     if (t >= 1) return 1;
     return t * t * (3 - 2 * t);
 }
-static double daylight_at(int64_t clock) {
+static double daylight_at(int64_t clock, bool* is_dawn = nullptr) {
     const double cycle = B.cycle_ticks ? (double)B.cycle_ticks : 1200.0;
     double w = (double)B.dusk_ticks / cycle;
     if (w < 1e-6) w = 1e-6;
     if (w > 0.45) w = 0.45;
     double phase = fmod((double)clock, cycle) / cycle;   // 0 to 1: midnight, dawn 0.25, noon 0.5, dusk 0.75
     if (B.force_phase >= 0) phase = (B.force_phase % 1000) / 1000.0;   // (FORCING)
+    if (is_dawn) *is_dawn = (phase < 0.5);
     // SEASONS: the day's share of the cycle, by the time of year
     const double doy = fmod((double)(clock % TICKS_PER_YEAR) / 1200.0, DAYS_PER_YEAR);
     double share = 0.5 + (B.season_swing > 400 ? 400 : B.season_swing) / 1000.0 *
@@ -672,34 +756,63 @@ static double moon_fullness(int64_t clock) {
     return 0.5 + 0.5 * cos(2 * 3.14159265358979 * (days - MOON_FULL_DAY) / MOON_PERIOD_DAYS);
 }
 
-// ---- THE SKY'S COLOUR (THE SKY, top) ----
-static uint32_t sky_colour(double day, double cover, double moon) {
-    // night: new moon towards full moon, as much as the clouds let through
-    const uint32_t night = mix_rgb(B.night_rgb & 0xFFFFFF, B.full_rgb & 0xFFFFFF, moon * (1 - MOON_CLOUD_HIDES * cover));
-    // day: white dimmed by cloud, a touch cooler under it
-    const double dim = 1 - (B.clouds_milli > 1000 ? 1000 : B.clouds_milli) / 1000.0 * cover;
-    const double dr = 255 * dim * (1 - 0.04 * cover), dg = 255 * dim * (1 - 0.02 * cover), db = 255 * dim;
-    double ch[3];
-    const double nr = (night >> 16) & 255, ng = (night >> 8) & 255, nb = night & 255;
-    ch[0] = nr + (dr - nr) * day; ch[1] = ng + (dg - ng) * day; ch[2] = nb + (db - nb) * day;
-    // twilight's spectrum, by the daylight, muted under cloud
-    const double strength = (B.sunset_milli > 1000 ? 1000 : B.sunset_milli) / 1000.0 * (1 - TWILIGHT_CLOUD_MUTES * cover);
-    const int n = (int)(sizeof TWILIGHT_STOPS / sizeof TWILIGHT_STOPS[0]);
-    double t[3] = {1, 1, 1};
+static void sample_stops(const Stop* stops, int n, double day, double out[3]) {
+    out[0] = out[1] = out[2] = 1.0;
     for (int k = 0; k + 1 < n; k++) {
-        const Stop& a = TWILIGHT_STOPS[k];
-        const Stop& b = TWILIGHT_STOPS[k + 1];
+        const Stop& a = stops[k];
+        const Stop& b = stops[k + 1];
         if (day < a.day || day > b.day) continue;
         const double f = (day - a.day) / (b.day - a.day);
-        t[0] = a.r + (b.r - a.r) * f; t[1] = a.g + (b.g - a.g) * f; t[2] = a.b + (b.b - a.b) * f;
+        out[0] = a.r + (b.r - a.r) * f;
+        out[1] = a.g + (b.g - a.g) * f;
+        out[2] = a.b + (b.b - a.b) * f;
         break;
     }
-    uint32_t out = 0;
+}
+
+// ---- THE SKY'S COLOUR (THE SKY, top) ----
+// Also writes a twilight bloom wash into *twilight_add (0 at night, noon, or sunset=0).
+static uint32_t sky_colour(double day, double cover, double moon, bool is_dawn, uint32_t* twilight_add = nullptr) {
+    const double cscale = (B.clouds_milli > 1000 ? 1000 : B.clouds_milli) / 1000.0;
+    // night: new moon towards full moon, then starlight/moonlight dimmed by overcast
+    const uint32_t night = mix_rgb(B.night_rgb & 0xFFFFFF, B.full_rgb & 0xFFFFFF,
+                                   moon * (1 - MOON_CLOUD_HIDES * cscale * cover));
+    const double ndim = 1 - cscale * cover;
+    const double nr = ((night >> 16) & 255) * ndim;
+    const double ng = ((night >> 8) & 255) * ndim;
+    const double nb = (night & 255) * ndim;
+    // day: white dimmed by cloud (up to 80% at full overcast + clouds=100), a touch cooler under it
+    const double dim = 1 - 0.80 * cscale * cover;
+    const double dr = 255 * dim * (1 - 0.06 * cover), dg = 255 * dim * (1 - 0.03 * cover), db = 255 * dim;
+    double ch[3];
+    ch[0] = nr + (dr - nr) * day; ch[1] = ng + (dg - ng) * day; ch[2] = nb + (db - nb) * day;
+    // twilight's spectrum: clear -> pink (partly cloudy) -> purple (overcast), cooler at dawn than dusk
+    const double strength = (B.sunset_milli > 1000 ? 1000 : B.sunset_milli) / 1000.0 * (1 - TWILIGHT_CLOUD_MUTES * cover);
+    const int n = (int)(sizeof DAWN_STOPS / sizeof DAWN_STOPS[0]);
+    double tc[3], tp[3], tv[3], t[3];
+    sample_stops(is_dawn ? DAWN_STOPS : DUSK_STOPS, n, day, tc);
+    sample_stops(is_dawn ? PINK_DAWN_STOPS : PINK_DUSK_STOPS, n, day, tp);
+    sample_stops(is_dawn ? PURPLE_DAWN_STOPS : PURPLE_DUSK_STOPS, n, day, tv);
+    if (cover <= 0.5) {
+        const double u = cover * 2.0;
+        for (int c = 0; c < 3; c++) t[c] = tc[c] + (tp[c] - tc[c]) * u;
+    } else {
+        const double u = (cover - 0.5) * 2.0;
+        for (int c = 0; c < 3; c++) t[c] = tp[c] + (tv[c] - tp[c]) * u;
+    }
+    uint32_t out = 0, tw_add = 0;
+    const double env = 4.0 * day * (1.0 - day) * strength * (1.0 - 0.30 * cscale * cover);
     for (int c = 0; c < 3; c++) {
         double v = ch[c] * (1 - (1 - t[c]) * strength);
         v = v < 0 ? 0 : v > 255 ? 255 : v;
         out |= (uint32_t)floor(v + 0.5) << (8 * (2 - c));
+        if (env > 0.01) {
+            double a = t[c] * env * 110.0;
+            if (a > 255.0) a = 255.0;
+            tw_add |= (uint32_t)floor(a + 0.5) << (8 * (2 - c));
+        }
     }
+    if (twilight_add) *twilight_add = tw_add;
     return out;
 }
 
@@ -724,6 +837,10 @@ static uint8_t cell_class(int32_t x, int32_t y, int32_t z, Walk* q = nullptr, in
         w.tt = tt; w.des = des;
         if (des & B.hidden_mask) { c = CLS_UNDER; w.why = 3; break; }
         if (des & B.flow_mask) { c = class_of(des); w.why = 2; break; }
+        if (B.off_occupancy && B.occ_bldg_mask) {
+            const uint32_t occ = ((const uint32_t*)(blk + B.off_occupancy))[t];
+            if (((occ & B.occ_bldg_mask) >> B.occ_bldg_shift) >= 2) { c = class_of(des); w.why = 1; break; }
+        }
         const bool open = tt < TT_TABLE && B.tt_open[tt];
         if (!open) { c = class_of(des); w.why = 1; break; }
         if (d == MOST_DEPTH) { c = class_of(des); w.why = 5; break; }
@@ -879,7 +996,7 @@ static uint32_t magma_glow(int32_t dx, int32_t dy) {
 
 // The light reaching each cell of the view from every torch near it, then
 // laid over the cell's colour (the screen blend, TORCHES, top).
-static void light_cells(int32_t wx, int32_t wy, int32_t dx, int32_t dy) {
+static void light_cells(int32_t wx, int32_t wy, int32_t wz, uint16_t z_present, int32_t dx, int32_t dy) {
     const double t0 = ticks_now();
     g_plan_count++;
     const int32_t n = dx * dy;
@@ -891,10 +1008,10 @@ static void light_cells(int32_t wx, int32_t wy, int32_t dx, int32_t dy) {
     auto opt_r = [](uint32_t v) { return v > (uint32_t)MOST_RADIUS ? MOST_RADIUS : (int32_t)v; };
     const int32_t torch_r = radius_of(B.torch_radius), fire_r = radius_of(B.fire_radius);
     const int32_t held_torch_r = opt_r(B.held_torch_radius), lantern_r = opt_r(B.lantern_radius),
-                  campfire_r = opt_r(B.campfire_radius);
+                  lamppost_r = opt_r(B.lamppost_radius), campfire_r = opt_r(B.campfire_radius);
     const uint32_t trgb = B.torch_rgb & 0xFFFFFF, frgb = B.fire_rgb & 0xFFFFFF,
                    htrgb = B.held_torch_rgb & 0xFFFFFF, lrgb = B.lantern_rgb & 0xFFFFFF,
-                   crgb = B.campfire_rgb & 0xFFFFFF;
+                   lprgb = B.lamppost_rgb & 0xFFFFFF, crgb = B.campfire_rgb & 0xFFFFFF;
 
     // ---- MAGMA: its glow, from each cell's distance to magma ----
     const uint32_t glowing = magma_glow(dx, dy);
@@ -925,6 +1042,8 @@ static void light_cells(int32_t wx, int32_t wy, int32_t dx, int32_t dy) {
         // (GLOWS) a glowing plant its own colour, sent in the kind's upper 24 bits
         const uint32_t kind = L.kind & 255;
         if (!kind) continue;   // (an empty slot: lights.lua keeps each light in its slot while it lasts)
+        const int32_t dz = wz - L.z;
+        if ((uint32_t)dz > (uint32_t)MOST_DEPTH || !(z_present & (1u << dz))) continue;
         const bool is_plant = kind == (uint32_t)KIND_MAT_BASE;
         int32_t r = 0; uint32_t rgb = 0, gain = 100;
         if (kind == (uint32_t)KIND_TORCH) { r = torch_r; rgb = trgb; }
@@ -932,6 +1051,7 @@ static void light_cells(int32_t wx, int32_t wy, int32_t dx, int32_t dy) {
         else if (kind == (uint32_t)KIND_CAMPFIRE) { r = campfire_r; rgb = crgb; }
         else if (kind == (uint32_t)KIND_HELD_TORCH) { r = held_torch_r; rgb = htrgb; }
         else if (kind == (uint32_t)KIND_LANTERN) { r = lantern_r; rgb = lrgb; }
+        else if (kind == (uint32_t)KIND_LAMPPOST) { r = lamppost_r; rgb = lprgb; }
         else if (kind >= (uint32_t)KIND_MAT_BASE && kind < (uint32_t)(KIND_MAT_BASE + MAT_KINDS)) {
             const uint32_t idx = kind - (uint32_t)KIND_MAT_BASE;
             r = mat_r(B.mat_radius[idx]);
@@ -980,12 +1100,15 @@ static void light_cells(int32_t wx, int32_t wy, int32_t dx, int32_t dy) {
         // catches up), so a wildfire read as daylight in stage 6.
         const uint32_t top = c[0] > c[1] ? (c[0] > c[2] ? c[0] : c[2]) : (c[1] > c[2] ? c[1] : c[2]);
         uint32_t out = 0, add = 0;
+        const bool want_add = B.bloom_strength > 0 || B.haze_strength > 0;
         for (int ch = 0; ch < 3; ch++) {
             const uint32_t dark = (base >> (8 * (2 - ch))) & 255;
             const uint32_t light = top > 255 ? c[ch] * 255 / top : c[ch];
             out |= (255 - (255 - dark) * (255 - light) / 255) << (8 * (2 - ch));
-            const uint32_t a = light * (255 - dark) * ADD_BLOOM / (255 * 255);
-            add |= (a > 255 ? 255 : a) << (8 * (2 - ch));
+            if (want_add) {
+                const uint32_t a = light * (255 - dark) / 255;
+                add |= (a > 255 ? 255 : a) << (8 * (2 - ch));
+            }
         }
         g_cell_rgb[i] = out;
         g_add_rgb[i] = add;
@@ -1051,12 +1174,14 @@ static void plan() {
     // ---- THE SKY NOW ----
     const int64_t clock = (int64_t)*(const int32_t*)(uintptr_t)B.cur_year * TICKS_PER_YEAR +
                           *(const int32_t*)(uintptr_t)B.cur_year_tick;
-    const double day = daylight_at(clock);
+    bool is_dawn = false;
+    const double day = daylight_at(clock, &is_dawn);
     double cover = ease_cover(clock);
     double moon = moon_fullness(clock);
     if (B.force_cover >= 0) cover = (B.force_cover > 1000 ? 1000 : B.force_cover) / 1000.0;   // (FORCING)
     if (B.force_moon >= 0) moon = (B.force_moon > 1000 ? 1000 : B.force_moon) / 1000.0;
-    const uint32_t sky = sky_colour(day, cover, moon);
+    uint32_t tw_add = 0;
+    const uint32_t sky = sky_colour(day, cover, moon, is_dawn, &tw_add);
     const uint32_t under = B.under_rgb & 0xFFFFFF;
     B.cover_now = (uint32_t)floor(cover * 1000 + 0.5);
     B.moon_milli = (uint32_t)floor(moon * 1000 + 0.5);
@@ -1069,6 +1194,7 @@ static void plan() {
     const int32_t wy = *(const int32_t*)(uintptr_t)B.window_y;
     const int32_t wz = *(const int32_t*)(uintptr_t)B.window_z;
     uint32_t sky_cells = 0, covered_cells = 0;
+    uint16_t z_present = 0;
     for (int32_t sx = 0; sx < dx; sx++)
         for (int32_t sy = 0; sy < dy; sy++) {
             const int32_t i = sx * dy + sy;
@@ -1077,10 +1203,26 @@ static void plan() {
             g_cell_rgb[i] = c == CLS_UNDER ? under : sky;
             sky_cells += c == CLS_SKY;
             covered_cells += c == CLS_COVERED;
+            const int32_t dz = wz - g_cell_z[i];
+            if ((uint32_t)dz <= (uint32_t)MOST_DEPTH) z_present |= (uint16_t)(1u << dz);
         }
 
     // ---- MAGMA, FIRES AND TORCHES: their light laid over the darkness ----
-    light_cells(wx, wy, dx, dy);
+    light_cells(wx, wy, wz, z_present, dx, dy);
+
+    // ---- TWILIGHT ATMOSPHERE WASH (outdoor cells only, 0 at noon/night/sunset=0) ----
+    if (tw_add && (B.bloom_strength > 0 || B.haze_strength > 0)) {
+        const uint32_t tr = (tw_add >> 16) & 255, tg = (tw_add >> 8) & 255, tb = tw_add & 255;
+        const int32_t total = dx * dy;
+        for (int32_t i = 0; i < total; i++) {
+            if (g_cls[i] == CLS_UNDER || (g_cell_tile[i] & TILE_HIDDEN)) continue;
+            const uint32_t cur = g_add_rgb[i];
+            uint32_t r = ((cur >> 16) & 255) + tr; if (r > 255) r = 255;
+            uint32_t g = ((cur >> 8) & 255) + tg;  if (g > 255) g = 255;
+            uint32_t b = (cur & 255) + tb;         if (b > 255) b = 255;
+            g_add_rgb[i] = (r << 16) | (g << 8) | b;
+        }
+    }
 
     // ---- THE CELL PROBE ----
     if (B.query_serial != B.query_done) {
@@ -1169,6 +1311,12 @@ static void all_hook(void* self) {
         const double t0 = ticks_now();
         uint8_t* mvp = main_viewport();
         g_df_n = g_list_n;
+        if (B.bloom_strength != g_drawn_bloom_s || B.haze_strength != g_drawn_haze_s) {
+            g_drawn_bloom_s = B.bloom_strength;
+            g_drawn_haze_s = B.haze_strength;
+            if (g_drawn) memset(g_drawn, 0, (size_t)g_alloc_cells * 16);
+            if (g_drawn_add) memset(g_drawn_add, 0, (size_t)g_alloc_cells * 16);
+        }
 
         // ---- CELLS WHOSE LIGHT CHANGED, REDRAWN HERE ----
         if (vp_active(mvp) && vp_dx(mvp) == g_dx && vp_dy(mvp) == g_dy) {
@@ -1228,12 +1376,30 @@ static void all_hook(void* self) {
                 SDL_GetRenderDrawBlendMode_(sdl, &old_mode);
                 SDL_SetRenderDrawBlendMode_(sdl, SDL_BLENDMODE_MUL);
                 SDL_RenderGeometry_(sdl, nullptr, g_verts, g_list_n * 4, g_idx, g_list_n * 6);
+                const uint32_t bs = B.bloom_strength > 100 ? 100 : B.bloom_strength;
+                bool use_overbright = false;
+                if (bs > 0 && g_overbright_mode && g_overbright_state != 2) {
+                    if (g_overbright_state == 0) {
+                        if (SDL_SetRenderDrawBlendMode_(sdl, g_overbright_mode) == 0) {
+                            g_overbright_state = 1;
+                            B.bloom_custom_ok = 1;
+                        } else {
+                            g_overbright_state = 2;
+                            B.bloom_custom_ok = 2;
+                            log_line("custom bloom blend mode unsupported; falling back to SDL_BLENDMODE_ADD.");
+                        }
+                    }
+                    use_overbright = (g_overbright_state == 1);
+                }
+                uint32_t eff_haze = B.haze_strength > 100 ? 100 : B.haze_strength;
+                if (bs > 0 && !use_overbright && bs > eff_haze) eff_haze = bs;
+
                 int32_t add_n = 0;
                 for (int32_t k = 0; k < g_list_n; k++) {
                     const int32_t i = g_list[k];
                     add_corners_of(i, c);
                     memcpy(g_drawn_add + (size_t)i * 4, c, sizeof c);
-                    if (!(c[0] | c[1] | c[2] | c[3])) continue;
+                    if (!use_overbright || !(c[0] | c[1] | c[2] | c[3])) continue;
                     const int32_t x = i / g_dy, y = i % g_dy;
                     const float x0 = (float)((zoom * 32 * x) / 128 + ox), y0 = (float)((zoom * 32 * y) / 128 + oy);
                     const float x1 = x0 + (float)px, y1 = y0 + (float)px;
@@ -1241,14 +1407,41 @@ static void all_hook(void* self) {
                     const float xs[4] = {x0, x1, x0, x1}, ys[4] = {y0, y0, y1, y1};
                     for (int q = 0; q < 4; q++) {
                         v[q].x = xs[q]; v[q].y = ys[q];
-                        v[q].r = (uint8_t)(c[q] >> 16); v[q].g = (uint8_t)(c[q] >> 8); v[q].b = (uint8_t)c[q]; v[q].a = 255;
-                        v[q].u = v[q].v = 0;
+                        v[q].r = (uint8_t)(((c[q] >> 16) & 255) * bs / 100);
+                        v[q].g = (uint8_t)(((c[q] >> 8) & 255) * bs / 100);
+                        v[q].b = (uint8_t)((c[q] & 255) * bs / 100);
+                        v[q].a = 255; v[q].u = v[q].v = 0;
                     }
                     add_n++;
                 }
                 if (add_n > 0) {
-                    SDL_SetRenderDrawBlendMode_(sdl, SDL_BLENDMODE_ADD);
+                    SDL_SetRenderDrawBlendMode_(sdl, g_overbright_mode);
                     SDL_RenderGeometry_(sdl, nullptr, g_verts, add_n * 4, g_idx, add_n * 6);
+                }
+                if (eff_haze > 0) {
+                    int32_t haze_n = 0;
+                    for (int32_t k = 0; k < g_list_n; k++) {
+                        const int32_t i = g_list[k];
+                        const uint32_t* hc = g_drawn_add + (size_t)i * 4;
+                        if (!(hc[0] | hc[1] | hc[2] | hc[3])) continue;
+                        const int32_t x = i / g_dy, y = i % g_dy;
+                        const float x0 = (float)((zoom * 32 * x) / 128 + ox), y0 = (float)((zoom * 32 * y) / 128 + oy);
+                        const float x1 = x0 + (float)px, y1 = y0 + (float)px;
+                        Vertex* v = g_verts + haze_n * 4;
+                        const float xs[4] = {x0, x1, x0, x1}, ys[4] = {y0, y0, y1, y1};
+                        for (int q = 0; q < 4; q++) {
+                            v[q].x = xs[q]; v[q].y = ys[q];
+                            v[q].r = (uint8_t)(((hc[q] >> 16) & 255) * eff_haze * ADD_HAZE_MAX / 25500);
+                            v[q].g = (uint8_t)(((hc[q] >> 8) & 255) * eff_haze * ADD_HAZE_MAX / 25500);
+                            v[q].b = (uint8_t)((hc[q] & 255) * eff_haze * ADD_HAZE_MAX / 25500);
+                            v[q].a = 255; v[q].u = v[q].v = 0;
+                        }
+                        haze_n++;
+                    }
+                    if (haze_n > 0) {
+                        SDL_SetRenderDrawBlendMode_(sdl, SDL_BLENDMODE_ADD);
+                        SDL_RenderGeometry_(sdl, nullptr, g_verts, haze_n * 4, g_idx, haze_n * 6);
+                    }
                 }
                 SDL_SetRenderDrawBlendMode_(sdl, old_mode);
             }
@@ -1380,12 +1573,15 @@ extern "C" __declspec(dllexport) void dfhooks_init() {
     B.layout = LAYOUT;
     B.night_rgb = B.under_rgb = B.full_rgb = 0xFFFFFF;   // (nothing darkened until Lua sends the settings)
     B.force_phase = B.force_moon = B.force_cover = -1;   // (FORCING off)
-    B.torch_radius = 7;
+    B.torch_radius = 6;
     B.fire_radius = 6;
-    B.held_torch_radius = 6; B.held_torch_rgb = 0xBF8045;
-    B.lantern_radius = 9; B.lantern_rgb = 0xE6B86E;
-    B.campfire_radius = 10; B.campfire_rgb = 0xE69A53;
-    for (int i = 0; i < MAT_KINDS; i++) { B.mat_radius[i] = 3; B.mat_gain[i] = 60; }
+    B.held_torch_radius = 6; B.held_torch_rgb = 0x996737;
+    B.lantern_radius = 8; B.lantern_rgb = 0xCCA362;
+    B.lamppost_radius = 10; B.lamppost_rgb = 0xD9AD68;
+    B.campfire_radius = 10; B.campfire_rgb = 0xB37840;
+    for (int i = 0; i < MAT_KINDS; i++) { B.mat_radius[i] = 1; B.mat_gain[i] = 40; }
+    B.bloom_strength = 70;
+    B.haze_strength = 50;
     B.cycle_ticks = 1200;
     B.dusk_ticks = 100;
     B.sdl_ok = find_sdl() ? 1 : 0;

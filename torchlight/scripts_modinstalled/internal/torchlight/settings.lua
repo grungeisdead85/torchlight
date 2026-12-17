@@ -32,69 +32,73 @@ local MAT_KEYS = {
     'metal_floor', 'metal_item', 'metal_container', 'metal_carried',
 }
 
--- name, default, lowest, highest, what it is, group
+-- name, default, lowest, highest, what it is, group, ui label, step
 local SPEC = {
     -- Sky & Time
-    { 'night', 70, 0, 100, 'how dark the darkest night gets, 0 none to 100 black', 'sky' },
-    { 'underground', 75, 0, 100, 'how dark indoors and underground are, 0 none to 100 black', 'sky' },
-    { 'day_length', 1, 0.05, 30, 'game days in one day and night (below 1 to watch dusk quickly)', 'sky' },
-    { 'dusk_hours', 3, 0.1, 10, 'hours each of dawn and dusk takes, of a 24 hour day and night', 'sky' },
-    { 'seasons', 50, 0, 100, 'how much longer summer days and winter nights are, 0 none, 100 six hours each way', 'sky' },
-    { 'sunset', 60, 0, 100, 'how strongly dawn and dusk pass through their colours, 0 none', 'sky' },
-    { 'moonlight', 50, 0, 100, 'how much brighter and bluer a full moon is than a new moon, 0 none', 'sky' },
-    { 'clouds', 50, 0, 100, 'how much a full overcast dims the day, 0 none', 'sky' },
+    { 'night', 80, 0, 100, 'How dark the darkest night gets (0 = no night darkening, 100 = pitch black).', 'sky', 'Night darkness', 1 },
+    { 'underground', 90, 0, 100, 'How dark indoors and underground are (0 = full bright, 100 = pitch black).', 'sky', 'Underground dark', 1 },
+    { 'day_length', 1, 0.05, 30, 'Game days in one full day/night cycle (below 1 to watch dawn and dusk quickly).', 'sky', 'Day length (days)', 0.25 },
+    { 'dusk_hours', 3, 0.1, 10, 'Hours each of dawn and dusk takes out of a 24-hour cycle.', 'sky', 'Dawn/dusk hours', 0.25 },
+    { 'seasons', 50, 0, 100, 'How much longer summer days and winter nights are (0 = equal year-round, 100 = 6h swing).', 'sky', 'Season swing', 1 },
+    { 'sunset', 100, 0, 100, 'Strength of violet, rose, orange and gold colours through dawn and dusk (0 = neutral grey).', 'sky', 'Twilight colour', 1 },
+    { 'moonlight', 100, 0, 100, 'How much brighter and bluer a full moon is compared to a new moon (0 = none).', 'sky', 'Moonlight', 1 },
+    { 'clouds', 50, 0, 100, 'How much full overcast dims daylight and blocks moonlight at night (0 = none).', 'sky', 'Cloud dimming', 1 },
     -- Flames & Magma
-    { 'torch_radius', 8, 1, 20, 'tiles a torch stand lights round it', 'flames' },
-    { 'torch_strength', 80, 0, 100, 'how bright a torch stand is, 0 none', 'flames' },
-    { 'held_torch_radius', 6, 0, 20, 'tiles a carried torch lights round its bearer, 0 none', 'flames' },
-    { 'held_torch_strength', 75, 0, 100, 'how bright a carried torch is, 0 none', 'flames' },
-    { 'lantern_radius', 9, 0, 20, 'tiles a worn belt lantern lights round its bearer, 0 none', 'flames' },
-    { 'lantern_strength', 90, 0, 100, 'how bright a worn belt lantern is, 0 none', 'flames' },
-    { 'campfire_radius', 10, 0, 20, 'tiles a campfire lights round it, 0 none', 'flames' },
-    { 'campfire_strength', 90, 0, 100, 'how bright a campfire is, 0 none', 'flames' },
-    { 'fire_radius', 6, 1, 20, 'tiles a burning fire lights round it', 'flames' },
-    { 'fire_strength', 90, 0, 100, 'how bright a burning fire is where it burns, 0 none', 'flames' },
-    { 'magma_radius', 4, 0, 12, 'tiles magma glows across, 0 none', 'flames' },
-    { 'magma_strength', 80, 0, 100, 'how bright magma glows, 0 none', 'flames' },
-    { 'auto_equip_lights', 2, 0, 2, 'civilian darkness PickupEquipment: 0 off, 1 belt lanterns only, 2 lanterns with torch fallback', 'flames' },
+    { 'torch_radius', 6, 1, 20, 'Tiles a built torch stand lights around it.', 'flames', 'Torch stand rad', 1 },
+    { 'torch_strength', 60, 0, 100, 'Brightness of a built torch stand (0 = off).', 'flames', 'Torch stand str', 1 },
+    { 'held_torch_radius', 6, 0, 20, 'Tiles a carried off-hand torch lights around its bearer (0 = off).', 'flames', 'Held torch rad', 1 },
+    { 'held_torch_strength', 60, 0, 100, 'Brightness of a carried off-hand torch (0 = off).', 'flames', 'Held torch str', 1 },
+    { 'lantern_radius', 8, 0, 20, 'Tiles a worn belt lantern lights around its bearer (0 = off).', 'flames', 'Belt lantern rad', 1 },
+    { 'lantern_strength', 75, 0, 100, 'Brightness of a worn belt lantern (0 = off).', 'flames', 'Belt lantern str', 1 },
+    { 'lamppost_radius', 10, 0, 20, 'Tiles a built lamppost lights around it (0 = off).', 'flames', 'Lamppost rad', 1 },
+    { 'lamppost_strength', 85, 0, 100, 'Brightness of a built lamppost (0 = off).', 'flames', 'Lamppost str', 1 },
+    { 'campfire_radius', 10, 0, 20, 'Tiles a campfire lights around it (0 = off).', 'flames', 'Campfire rad', 1 },
+    { 'campfire_strength', 70, 0, 100, 'Brightness of a campfire (0 = off).', 'flames', 'Campfire str', 1 },
+    { 'fire_radius', 6, 1, 20, 'Tiles an uncontrolled burning wildfire lights around it.', 'flames', 'Wildfire rad', 1 },
+    { 'fire_strength', 60, 0, 100, 'Brightness of burning wildfires (0 = off).', 'flames', 'Wildfire str', 1 },
+    { 'magma_radius', 2, 0, 12, 'Tiles magma glows across nearby floors and walls (0 = off).', 'flames', 'Magma rad', 1 },
+    { 'magma_strength', 100, 0, 100, 'Brightness of magma glow (0 = off).', 'flames', 'Magma str', 1 },
+    { 'bloom_strength', 70, 0, 100, 'Overbright vibrancy on lit surfaces while keeping black unrevealed rock dark (0 = off).', 'flames', 'Bloom vibrancy', 1 },
+    { 'haze_strength', 50, 0, 100, 'Soft additive atmospheric haze around lights (0 = crisp edges, 100 = heavy haze).', 'flames', 'Atmospheric haze', 1 },
+    { 'auto_equip_lights', 2, 0, 2, 'Citizens entering darkness fetch personal lights via PickupEquipment: 0 = Off, 1 = Belt lanterns only, 2 = Belt lanterns, or off-hand torches as fallback.', 'flames', 'Auto-equip mode', 1 },
     -- Glowing Plants
-    { 'plant_tree_radius', 5, 0, 12, 'tiles living cavern glowing trees light round them, 0 none', 'plants' },
-    { 'plant_tree_strength', 80, 0, 300, 'how bright living glowing trees are, 0 none', 'plants' },
-    { 'plant_shrub_radius', 3, 0, 12, 'tiles living cavern glowing shrubs light round them, 0 none', 'plants' },
-    { 'plant_shrub_strength', 70, 0, 300, 'how bright living glowing shrubs are, 0 none', 'plants' },
-    { 'plant_sapling_radius', 2, 0, 12, 'tiles living glowing tree saplings light round them, 0 none', 'plants' },
-    { 'plant_sapling_strength', 60, 0, 300, 'how bright living glowing saplings are, 0 none', 'plants' },
-    { 'plant_workshop_radius', 3, 0, 12, 'tiles workshops and furnaces made of glowing wood light round them, 0 none', 'plants' },
-    { 'plant_workshop_strength', 50, 0, 300, 'how bright glowing-wood workshops and furnaces are, 0 none', 'plants' },
-    { 'plant_furniture_radius', 3, 0, 12, 'tiles furniture (beds, doors, tables, statues, etc.) of glowing wood lights round it, 0 none', 'plants' },
-    { 'plant_furniture_strength', 50, 0, 300, 'how bright glowing-wood furniture is, 0 none', 'plants' },
-    { 'plant_wall_radius', 2, 0, 12, 'tiles constructed glowing-wood walls, fortifications and raised drawbridges light round them, 0 none', 'plants' },
-    { 'plant_wall_strength', 40, 0, 300, 'how bright constructed glowing-wood walls and raised drawbridges are, 0 none', 'plants' },
-    { 'plant_floor_radius', 2, 0, 12, 'tiles glowing-wood floors, stairs, ramps, bridges, roads and grates light round them, 0 none', 'plants' },
-    { 'plant_floor_strength', 35, 0, 300, 'how bright glowing-wood floors, stairs, ramps, bridges and roads are, 0 none', 'plants' },
-    { 'plant_item_radius', 2, 0, 12, 'tiles loose glowing plant items (ground, stockpiles, workshops) light round them, 0 none', 'plants' },
-    { 'plant_item_strength', 50, 0, 300, 'how bright loose glowing plant items are, 0 none', 'plants' },
-    { 'plant_container_radius', 2, 0, 12, 'tiles glowing plant items inside bins, barrels, bags or chests light round them, 0 none', 'plants' },
-    { 'plant_container_strength', 35, 0, 300, 'how bright glowing plant items in containers are, 0 none', 'plants' },
-    { 'plant_carried_radius', 3, 0, 12, 'tiles glowing plant items worn or carried by units light round them, 0 none', 'plants' },
-    { 'plant_carried_strength', 60, 0, 300, 'how bright carried glowing plant items are, 0 none', 'plants' },
+    { 'plant_tree_radius', 6, 0, 12, 'Tiles living cavern glowing trees light around them (0 = off).', 'plants', 'Tree rad', 1 },
+    { 'plant_tree_strength', 60, 0, 300, 'Brightness of living glowing trees (0 = off).', 'plants', 'Tree str', 5 },
+    { 'plant_shrub_radius', 1, 0, 12, 'Tiles living cavern glowing shrubs light around them (0 = off).', 'plants', 'Shrub rad', 1 },
+    { 'plant_shrub_strength', 60, 0, 300, 'Brightness of living glowing shrubs (0 = off).', 'plants', 'Shrub str', 5 },
+    { 'plant_sapling_radius', 1, 0, 12, 'Tiles living glowing tree saplings light around them (0 = off).', 'plants', 'Sapling rad', 1 },
+    { 'plant_sapling_strength', 60, 0, 300, 'Brightness of living glowing saplings (0 = off).', 'plants', 'Sapling str', 5 },
+    { 'plant_workshop_radius', 1, 0, 12, 'Tiles glowing-wood workshops and furnaces light beyond each occupied tile (0 = off).', 'plants', 'Plant workshop rad', 1 },
+    { 'plant_workshop_strength', 40, 0, 300, 'Brightness of glowing-wood workshops and furnaces (0 = off).', 'plants', 'Plant workshop str', 5 },
+    { 'plant_furniture_radius', 1, 0, 12, 'Tiles glowing-wood furniture (beds, doors, tables, statues, etc.) lights around it (0 = off).', 'plants', 'Plant furn rad', 1 },
+    { 'plant_furniture_strength', 100, 0, 300, 'Brightness of glowing-wood furniture (0 = off).', 'plants', 'Plant furn str', 5 },
+    { 'plant_wall_radius', 1, 0, 12, 'Tiles glowing-wood constructed walls, fortifications and raised drawbridges light around them (0 = off).', 'plants', 'Plant wall rad', 1 },
+    { 'plant_wall_strength', 40, 0, 300, 'Brightness of glowing-wood constructed walls and raised drawbridges (0 = off).', 'plants', 'Plant wall str', 5 },
+    { 'plant_floor_radius', 1, 0, 12, 'Tiles glowing-wood floors, stairs, ramps, lowered bridges, roads and grates light around them (0 = off).', 'plants', 'Plant floor rad', 1 },
+    { 'plant_floor_strength', 40, 0, 300, 'Brightness of glowing-wood floors, stairs, ramps, bridges and roads (0 = off).', 'plants', 'Plant floor str', 5 },
+    { 'plant_item_radius', 1, 0, 12, 'Tiles loose glowing plant items on the ground, stockpiles or workshops light around them (0 = off).', 'plants', 'Plant item rad', 1 },
+    { 'plant_item_strength', 100, 0, 300, 'Brightness of loose glowing plant items (0 = off).', 'plants', 'Plant item str', 5 },
+    { 'plant_container_radius', 1, 0, 12, 'Tiles glowing plant items stored inside bins, barrels, bags, boxes or cabinets light around them (0 = off).', 'plants', 'Plant container rad', 1 },
+    { 'plant_container_strength', 40, 0, 300, 'Brightness of glowing plant items inside containers (0 = off).', 'plants', 'Plant container str', 5 },
+    { 'plant_carried_radius', 1, 0, 12, 'Tiles glowing plant items worn or carried by units light around them (0 = off).', 'plants', 'Plant carried rad', 1 },
+    { 'plant_carried_strength', 60, 0, 300, 'Brightness of glowing plant items worn or carried by units (0 = off).', 'plants', 'Plant carried str', 5 },
     -- Glowing Metals
-    { 'metal_vein_radius', 3, 0, 12, 'tiles revealed unmined glowing metal veins and spires light round them, 0 none', 'metals' },
-    { 'metal_vein_strength', 80, 0, 300, 'how bright revealed unmined glowing metal veins and spires are, 0 none', 'metals' },
-    { 'metal_workshop_radius', 3, 0, 12, 'tiles workshops and furnaces made of glowing metal light round them, 0 none', 'metals' },
-    { 'metal_workshop_strength', 70, 0, 300, 'how bright glowing-metal workshops and furnaces are, 0 none', 'metals' },
-    { 'metal_furniture_radius', 3, 0, 12, 'tiles furniture (beds, doors, tables, statues, etc.) of glowing metal lights round it, 0 none', 'metals' },
-    { 'metal_furniture_strength', 70, 0, 300, 'how bright glowing-metal furniture is, 0 none', 'metals' },
-    { 'metal_wall_radius', 2, 0, 12, 'tiles constructed glowing-metal walls, fortifications and raised drawbridges light round them, 0 none', 'metals' },
-    { 'metal_wall_strength', 60, 0, 300, 'how bright constructed glowing-metal walls and raised drawbridges are, 0 none', 'metals' },
-    { 'metal_floor_radius', 2, 0, 12, 'tiles glowing-metal floors, stairs, ramps, bridges, roads and grates light round them, 0 none', 'metals' },
-    { 'metal_floor_strength', 50, 0, 300, 'how bright glowing-metal floors, stairs, ramps, bridges and roads are, 0 none', 'metals' },
-    { 'metal_item_radius', 2, 0, 12, 'tiles loose glowing metal items (wafers, gear, stockpiles, workshops) light round them, 0 none', 'metals' },
-    { 'metal_item_strength', 60, 0, 300, 'how bright loose glowing metal items are, 0 none', 'metals' },
-    { 'metal_container_radius', 2, 0, 12, 'tiles glowing metal items inside bins, barrels, bags or chests light round them, 0 none', 'metals' },
-    { 'metal_container_strength', 40, 0, 300, 'how bright glowing metal items in containers are, 0 none', 'metals' },
-    { 'metal_carried_radius', 3, 0, 12, 'tiles glowing metal gear or clothing worn or carried by units lights round them, 0 none', 'metals' },
-    { 'metal_carried_strength', 70, 0, 300, 'how bright carried glowing metal gear and clothing is, 0 none', 'metals' },
+    { 'metal_vein_radius', 1, 0, 12, 'Tiles revealed unmined glowing metal veins and spires light around them (0 = off).', 'metals', 'Metal vein rad', 1 },
+    { 'metal_vein_strength', 40, 0, 300, 'Brightness of revealed unmined glowing metal veins and spires (0 = off).', 'metals', 'Metal vein str', 5 },
+    { 'metal_workshop_radius', 1, 0, 12, 'Tiles glowing-metal workshops and furnaces light beyond each occupied tile (0 = off).', 'metals', 'Metal workshop rad', 1 },
+    { 'metal_workshop_strength', 40, 0, 300, 'Brightness of glowing-metal workshops and furnaces (0 = off).', 'metals', 'Metal workshop str', 5 },
+    { 'metal_furniture_radius', 1, 0, 12, 'Tiles glowing-metal furniture (beds, doors, tables, statues, etc.) lights around it (0 = off).', 'metals', 'Metal furn rad', 1 },
+    { 'metal_furniture_strength', 100, 0, 300, 'Brightness of glowing-metal furniture (0 = off).', 'metals', 'Metal furn str', 5 },
+    { 'metal_wall_radius', 1, 0, 12, 'Tiles glowing-metal constructed walls, fortifications and raised drawbridges light around them (0 = off).', 'metals', 'Metal wall rad', 1 },
+    { 'metal_wall_strength', 65, 0, 300, 'Brightness of glowing-metal constructed walls and raised drawbridges (0 = off).', 'metals', 'Metal wall str', 5 },
+    { 'metal_floor_radius', 1, 0, 12, 'Tiles glowing-metal floors, stairs, ramps, lowered bridges, roads and grates light around them (0 = off).', 'metals', 'Metal floor rad', 1 },
+    { 'metal_floor_strength', 30, 0, 300, 'Brightness of glowing-metal floors, stairs, ramps, bridges and roads (0 = off).', 'metals', 'Metal floor str', 5 },
+    { 'metal_item_radius', 1, 0, 12, 'Tiles loose glowing metal items (wafers, bars, gear, stockpiles) light around them (0 = off).', 'metals', 'Metal item rad', 1 },
+    { 'metal_item_strength', 100, 0, 300, 'Brightness of loose glowing metal items (0 = off).', 'metals', 'Metal item str', 5 },
+    { 'metal_container_radius', 1, 0, 12, 'Tiles glowing metal items stored inside bins, barrels, bags, boxes or cabinets light around them (0 = off).', 'metals', 'Metal container rad', 1 },
+    { 'metal_container_strength', 25, 0, 300, 'Brightness of glowing metal items inside containers (0 = off).', 'metals', 'Metal container str', 5 },
+    { 'metal_carried_radius', 1, 0, 12, 'Tiles glowing metal armor, clothing or gear worn or carried by units lights around them (0 = off).', 'metals', 'Metal carried rad', 1 },
+    { 'metal_carried_strength', 60, 0, 300, 'Brightness of glowing metal gear and clothing worn or carried by units (0 = off).', 'metals', 'Metal carried str', 5 },
 }
 
 -- Fallback names when reading a pre-layout-17 torchlight.json.
@@ -177,21 +181,63 @@ local function save(s)
     return true
 end
 
--- Sets one setting and saves. Returns the value kept (clamped to its
--- range), or nil and why.
-function set(name, value)
+function flush()
+    return save(get())
+end
+
+-- Updates one setting in memory without writing to disk (for smooth slider drags).
+-- Returns clamped_value, crossed_zero (or nil, err).
+function set_live(name, value)
     local sp = spec_of(name)
     if not sp then return nil, 'no setting named ' .. tostring(name) end
     local v = tonumber(value)
     if not v then return nil, 'not a number: ' .. tostring(value) end
     local s = get()
-    s[name] = clamp(v, sp[3], sp[4])
-    if not save(s) then return nil, 'could not write ' .. FILE end
-    return s[name]
+    local old = s[name]
+    local nv = clamp(v, sp[3], sp[4])
+    s[name] = nv
+    local crossed = (old == 0) ~= (nv == 0)
+    return nv, crossed
+end
+
+-- Sets one setting and saves. Returns the value kept (clamped to its
+-- range), or nil and why.
+function set(name, value)
+    local nv, why = set_live(name, value)
+    if not nv then return nil, why end
+    if not save(get()) then return nil, 'could not write ' .. FILE end
+    return nv
+end
+
+function reset_group(group_key)
+    local s = get()
+    local any = false
+    for _, sp in ipairs(SPEC) do
+        if not group_key or sp[6] == group_key then
+            if s[sp[1]] ~= sp[2] then
+                s[sp[1]] = sp[2]
+                any = true
+            end
+        end
+    end
+    if any then save(s) end
+    return any
 end
 
 function groups()
     return GROUPS
+end
+
+local function make_entry(sp, s)
+    return {
+        name = sp[1], value = s[sp[1]], default = sp[2], lo = sp[3], hi = sp[4],
+        about = sp[5], group = sp[6], label = sp[7] or sp[1], step = sp[8] or 1,
+    }
+end
+
+function entry_of(name)
+    local sp = spec_of(name)
+    return sp and make_entry(sp, get()) or nil
 end
 
 function list(group_key)
@@ -199,7 +245,7 @@ function list(group_key)
     local s = get()
     for _, sp in ipairs(SPEC) do
         if not group_key or sp[6] == group_key then
-            out[#out + 1] = { name = sp[1], value = s[sp[1]], lo = sp[3], hi = sp[4], about = sp[5], group = sp[6] }
+            out[#out + 1] = make_entry(sp, s)
         end
     end
     return out
@@ -251,5 +297,10 @@ function to_dll()
         math.floor(s.campfire_radius + 0.5),
         rgb(TORCH[1] * s.campfire_strength / 100, TORCH[2] * s.campfire_strength / 100,
             TORCH[3] * s.campfire_strength / 100),
-        mr, mg
+        mr, mg,
+        math.floor((s.bloom_strength or 70) + 0.5),
+        math.floor((s.haze_strength or 0) + 0.5),
+        math.floor((s.lamppost_radius or 10) + 0.5),
+        rgb(LANTERN[1] * (s.lamppost_strength or 85) / 100, LANTERN[2] * (s.lamppost_strength or 85) / 100,
+            LANTERN[3] * (s.lamppost_strength or 85) / 100)
 end

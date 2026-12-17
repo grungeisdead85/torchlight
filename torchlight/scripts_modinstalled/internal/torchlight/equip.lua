@@ -8,15 +8,29 @@
 -- torch through DF's native PickupEquipment job, with zero inventory
 -- teleporting.
 --
--- ENGINE INVARIANTS (DF 53.17, 0x1413E9A20):
+-- ENGINE INVARIANTS (DF 53.17, 0x1413E9A20; cross-checked with playing_goblins):
 --   * cur_uniform == 0 (CLOTHING) strips only WEAPON (0x18), QUIVER (0x3e),
 --     AMMO (0x27) and noble symbol artifacts; PANTS (0x3c) and SHIELD (0x1b)
 --     remain in CLOTHING across future pickup_flags.update refreshes.
 --   * LAB_1413eb096 binary-searches u.uniform.uniforms[cur_uniform], so
---     every inserted item ID is kept sorted ascending in CLOTHING.
---   * Over-clothing squads (replace_clothing == false) automatically keep
---     ITEM_PANTS belt lanterns from CLOTHING; replace_clothing squads are
---     skipped so Torchlight never fights military uniforms.
+--     every inserted item ID is kept sorted ascending.
+--   * Over-clothing squads (sp.equipment.flags.replace_clothing == false)
+--     copy PANTS (belt lanterns) from CLOTHING into REGULAR/TRAINING, but
+--     intentionally skip SHIELD (0x1b, off-hand torches).
+--   * DF's military uniform matcher does NOT check other citizens' CLOTHING
+--     vectors — it only skips items with flags.owned == true or an existing
+--     squad assignment. Leaving held civilian torches unowned caused DF to
+--     assign another citizen's held torch to a soldier's uniform_pickup,
+--     stalling PickupEquipment permanently (measured on U6526/#3152).
+--     FIX: claim setOwner(it, u) while equipped (inv.mode ~= Hauled), release
+--     setOwner(it, nil) once dropped/unheld, prune stranded ground IDs from
+--     CLOTHING, and auto-unstick any squad assignment held by another unit.
+--   * Staggered-training squads with a torch in their uniform rotate between
+--     cur_uniform 1/2 (duty) and 0 (off-duty). Mirroring an equipped soldier's
+--     torch into CLOTHING stops 0x1413E9A20 from dropping it off-duty.
+--   * playing_goblins/slavery/training.lua locks cur_uniform to 1/2/3 on
+--     non-squad training slaves; equip.lua only touches cur_uniform 1/2 for
+--     actual Over-clothing squad members (squad_id >= 0) and only for PANTS.
 -- ==========================================
 
 local settings = reqscript('internal/torchlight/settings')
@@ -24,7 +38,14 @@ local native = reqscript('internal/torchlight/native')
 
 local POLL_TICKS = 100
 local EQUIP_CD = 1200
+local EQUIP_EMPTY_CD = 600
 local RETRY_TTL = 4800
+
+local SLOT_BY_IDX = {
+    [0] = 'CLOTHING',
+    [1] = 'REGULAR',
+    [2] = 'TRAINING',
+}
 
 local SKIP_JOBS = {}
 for _, name in ipairs({
@@ -96,16 +117,15 @@ local function squad_replaces_clothing(u)
     if not sq or pos_idx < 0 or pos_idx >= #sq.positions then return false end
     local sp = sq.positions[pos_idx]
     local ok, rep = pcall(function()
-        if sp.flags and sp.flags.replace_clothing ~= nil then return sp.flags.replace_clothing end
-        if sp.uniform_flags and sp.uniform_flags.replace_clothing ~= nil then
-            return sp.uniform_flags.replace_clothing
+        if sp.equipment and sp.equipment.flags and sp.equipment.flags.replace_clothing ~= nil then
+            return sp.equipment.flags.replace_clothing
         end
         return false
     end)
     return ok and rep == true
 end
 
--- Sorted ascending insert into CLOTHING (required by 0x1413E9A20 binary search).
+-- Sorted ascending insert (required by 0x1413E9A20 binary search).
 local function sorted_insert_unique(vec, id)
     local n = #vec
     for i = 0, n - 1 do
@@ -120,16 +140,26 @@ local function queue_pickup(u, item_id)
     local unif = u.uniform
     if not unif then return end
     sorted_insert_unique(unif.uniforms.CLOTHING, item_id)
+    local cur_name = SLOT_BY_IDX[unif.cur_uniform]
+    if cur_name and cur_name ~= 'CLOTHING' then
+        sorted_insert_unique(unif.uniforms[cur_name], item_id)
+    end
     local pick = unif.uniform_pickup
     for _, id in ipairs(pick) do if id == item_id then return end end
     pick:insert('#', item_id)
 end
 
 local function drop_from_clothing(u, item_id)
+    local it = df.item.find(item_id)
+    if it then pcall(dfhack.items.setOwner, it, nil) end
     local unif = u.uniform
     if not unif then return end
-    local cloth = unif.uniforms.CLOTHING
-    for i = #cloth - 1, 0, -1 do if cloth[i] == item_id then cloth:erase(i) end end
+    for _, slot_name in pairs(SLOT_BY_IDX) do
+        local vec = unif.uniforms[slot_name]
+        if vec then
+            for i = #vec - 1, 0, -1 do if vec[i] == item_id then vec:erase(i) end end
+        end
+    end
     local pick = unif.uniform_pickup
     for i = #pick - 1, 0, -1 do if pick[i] == item_id then pick:erase(i) end end
     local in_inv = false
@@ -154,13 +184,15 @@ local function root_holder_unit(it)
 end
 
 -- Prunes only stale/wedged pickups belonging to our torch or belt lantern items.
+-- Returns true when an entry was pruned so the caller can clear equip cooldown.
 local function prune_stale(u, upos, torch_sub, lantern_sub)
     local unif = u.uniform
-    if not unif or #unif.uniform_pickup == 0 then return end
+    if not unif or #unif.uniform_pickup == 0 then return false end
     local in_inv = {}
     for _, inv in ipairs(u.inventory) do in_inv[inv.item.id] = true end
     local pick = unif.uniform_pickup
-    local drop_cloth = {}
+    local drop_slots = {}
+    local pruned = false
     for i = #pick - 1, 0, -1 do
         local id = pick[i]
         local it = df.item.find(id)
@@ -190,14 +222,137 @@ local function prune_stale(u, upos, torch_sub, lantern_sub)
             end
             if stale then
                 pick:erase(i)
-                if not in_inv[id] then drop_cloth[id] = true end
+                if not in_inv[id] then drop_slots[id] = true end
+                pruned = true
             end
         end
     end
-    if next(drop_cloth) then
-        local cloth = unif.uniforms.CLOTHING
-        for i = #cloth - 1, 0, -1 do
-            if drop_cloth[cloth[i]] then cloth:erase(i) end
+    if next(drop_slots) then
+        for _, slot_name in pairs(SLOT_BY_IDX) do
+            local vec = unif.uniforms[slot_name]
+            if vec then
+                for i = #vec - 1, 0, -1 do
+                    if drop_slots[vec[i]] then vec:erase(i) end
+                end
+            end
+        end
+    end
+    return pruned
+end
+
+-- Keeps ownership aligned with equipped (non-hauled) Torchlight items so DF's
+-- military matcher never steals a torch/lantern out of another citizen's hands,
+-- mirrors squad soldiers' equipped torches into CLOTHING so staggered training
+-- off-duty flips don't drop them, releases dropped items back to the pool, and
+-- unstucks any squad pickup pointing at an item worn/wielded by someone else.
+local function sync_ownership_and_unstick(torch_sub, lantern_sub)
+    if not torch_sub and not lantern_sub then return end
+    local our_civ = df.global.plotinfo.civ_id
+    local r_haul = df.inv_item_role_type.Hauled
+    local equipped_holder = {}   -- item_id -> unit currently wearing/wielding it
+    local dropping = {}          -- uid -> { [item_id] = true }
+    local squad_units = {}
+
+    for _, u in ipairs(df.global.world.units.active) do
+        if u.civ_id == our_civ and not dfhack.units.isDead(u) then
+            local in_eq, picking, drops = {}, {}, {}
+            local eq_torches = {}
+            for _, inv in ipairs(u.inventory) do
+                if inv.mode ~= r_haul then
+                    local it = inv.item
+                    if is_our_torch(it, torch_sub) then
+                        in_eq[it.id] = true
+                        equipped_holder[it.id] = u
+                        eq_torches[#eq_torches + 1] = it.id
+                    elseif is_our_lantern(it, lantern_sub) then
+                        in_eq[it.id] = true
+                        equipped_holder[it.id] = u
+                    end
+                end
+            end
+            if u.uniform then
+                for _, id in ipairs(u.uniform.uniform_pickup) do picking[id] = true end
+                for _, id in ipairs(u.uniform.uniform_drop) do drops[id] = true end
+                dropping[u.id] = drops
+                local cloth = u.uniform.uniforms.CLOTHING
+                -- Prune stranded Torchlight items from CLOTHING when no longer held or queued.
+                for i = #cloth - 1, 0, -1 do
+                    local id = cloth[i]
+                    local it = df.item.find(id)
+                    if (is_our_torch(it, torch_sub) or is_our_lantern(it, lantern_sub))
+                        and not in_eq[id] and not picking[id] then
+                        cloth:erase(i)
+                    end
+                end
+                -- Mirror a squad soldier's equipped torch into CLOTHING (unless being dropped)
+                -- so staggered training off-duty transitions (cur_uniform 1/2 -> 0) keep it.
+                if u.military and u.military.squad_id >= 0 then
+                    squad_units[#squad_units + 1] = u
+                    for _, tid in ipairs(eq_torches) do
+                        if not drops[tid] then
+                            sorted_insert_unique(cloth, tid)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local function sync_list(other_key, sub)
+        if not sub then return end
+        local list = df.global.world.items.other[other_key]
+        if not list then return end
+        for _, it in ipairs(list) do
+            if it:getSubtype() == sub then
+                local h = equipped_holder[it.id]
+                local ok_o, cur_owner = pcall(dfhack.items.getOwner, it)
+                if not ok_o then cur_owner = nil end
+                if h and not (dropping[h.id] and dropping[h.id][it.id]) then
+                    if not cur_owner or cur_owner.id ~= h.id then
+                        pcall(dfhack.items.setOwner, it, h)
+                    end
+                elseif cur_owner ~= nil then
+                    pcall(dfhack.items.setOwner, it, nil)
+                end
+            end
+        end
+    end
+    sync_list('SHIELD', torch_sub)
+    sync_list('PANTS', lantern_sub)
+
+    for _, u in ipairs(squad_units) do
+        local dirty = false
+        local function clean_stolen(vec)
+            if not vec then return end
+            for i = #vec - 1, 0, -1 do
+                local id = vec[i]
+                local it = df.item.find(id)
+                if is_our_torch(it, torch_sub) or is_our_lantern(it, lantern_sub) then
+                    local h = equipped_holder[id]
+                    if h and h.id ~= u.id then
+                        vec:erase(i)
+                        dirty = true
+                    end
+                end
+            end
+        end
+        clean_stolen(u.uniform.uniform_pickup)
+        for ui = 0, 2 do clean_stolen(u.uniform.uniforms[ui]) end
+        local sq = df.squad.find(u.military.squad_id)
+        local pos_idx = u.military.squad_position or -1
+        local sp = (sq and pos_idx >= 0 and pos_idx < #sq.positions) and sq.positions[pos_idx] or nil
+        if sp and sp.equipment then
+            pcall(clean_stolen, sp.equipment.assigned_items)
+            pcall(function()
+                for cat = 0, #sp.equipment.uniform - 1 do
+                    for _, spec in ipairs(sp.equipment.uniform[cat]) do
+                        clean_stolen(spec.assigned)
+                    end
+                end
+            end)
+        end
+        if dirty then
+            u.uniform.pickup_flags.update = true
         end
     end
 end
@@ -215,6 +370,22 @@ local function collect_claimed()
             end)
         end
     end
+    pcall(function()
+        for _, sq in ipairs(df.global.world.squads.all) do
+            if sq.entity_id == our_civ then
+                for _, sp in ipairs(sq.positions) do
+                    if sp.equipment then
+                        for _, id in ipairs(sp.equipment.assigned_items) do claimed[id] = true end
+                        for cat = 0, #sp.equipment.uniform - 1 do
+                            for _, spec in ipairs(sp.equipment.uniform[cat]) do
+                                for _, id in ipairs(spec.assigned) do claimed[id] = true end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end)
     return claimed
 end
 
@@ -277,9 +448,10 @@ local function in_darkness(u, is_night)
 end
 
 local function poll()
+    local torch_sub, lantern_sub = light_subtypes()
+    sync_ownership_and_unstick(torch_sub, lantern_sub)
     local mode = settings.get().auto_equip_lights or 0
     if mode <= 0 then return end
-    local torch_sub, lantern_sub = light_subtypes()
     if not lantern_sub and not (mode >= 2 and torch_sub) then return end
 
     local now = now_ticks()
@@ -294,12 +466,16 @@ local function poll()
     local none_sk = df.job_skill.NONE
 
     for _, u in ipairs(df.global.world.units.active) do
+        local sq_id = u.military and u.military.squad_id or -1
+        local cur_u = u.uniform and u.uniform.cur_uniform or -1
+        local uniform_ok = (cur_u == 0)
+            or (sq_id >= 0 and (cur_u == 1 or cur_u == 2) and not squad_replaces_clothing(u))
         if dfhack.units.isCitizen(u) and not dfhack.units.isDead(u)
             and u.profession ~= df.profession.BABY and u.profession ~= df.profession.CHILD
             and not u.flags1.caged and not u.flags1.chained
             and (u.counters.unconscious or 0) <= 0 and (u.counters.webbed or 0) < 10
             and (u.counters2.paralysis or 0) < 100
-            and u.uniform and u.uniform.cur_uniform == 0
+            and u.uniform and uniform_ok
             and caste_equips(u) then
 
             -- Track darkness exposure even before stock exists, so citizens remember.
@@ -309,7 +485,9 @@ local function poll()
 
             local ux, uy, uz = dfhack.units.getPosition(u)
             local upos = ux and xyz2pos(ux, uy, uz) or nil
-            prune_stale(u, upos, torch_sub, lantern_sub)
+            if prune_stale(u, upos, torch_sub, lantern_sub) then
+                S.cd[u.id] = 0
+            end
 
             if have_stock and S.wants[u.id] and upos and now >= (S.cd[u.id] or 0)
                 and not (u.health and u.health.flags and u.health.flags.should_not_move)
@@ -357,7 +535,7 @@ local function poll()
                         local pick_l = #free_lanterns > 0
                             and pick_nearest(free_lanterns, u, upos, claimed, tried, now, true) or nil
                         if pick_l then
-                            if torch_id then
+                            if torch_id and sq_id < 0 then
                                 drop_from_clothing(u, torch_id)
                                 S.upgraded = (S.upgraded or 0) + 1
                             end
@@ -367,9 +545,8 @@ local function poll()
                             tried[pick_l.id] = now + RETRY_TTL
                             S.queued = (S.queued or 0) + 1
                             S.cd[u.id] = now + EQUIP_CD
-                        elseif mode >= 2 and not torch_id and not hands_busy
-                            and #free_torches > 0
-                            and (u.military and u.military.squad_id or -1) < 0
+                        elseif mode >= 2 and cur_u == 0 and sq_id < 0
+                            and not torch_id and not hands_busy and #free_torches > 0
                             and not (u.status and u.status.labors and u.status.labors[df.unit_labor.HUNT]) then
                             local pick_t = pick_nearest(free_torches, u, upos, claimed, tried, now, false)
                             if pick_t then
@@ -380,10 +557,10 @@ local function poll()
                                 S.queued = (S.queued or 0) + 1
                                 S.cd[u.id] = now + EQUIP_CD
                             else
-                                S.cd[u.id] = now + EQUIP_CD
+                                S.cd[u.id] = now + EQUIP_EMPTY_CD
                             end
                         else
-                            S.cd[u.id] = now + EQUIP_CD
+                            S.cd[u.id] = now + (torch_id and EQUIP_CD or EQUIP_EMPTY_CD)
                         end
                     end
                 end

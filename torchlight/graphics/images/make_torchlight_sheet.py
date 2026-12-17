@@ -66,6 +66,10 @@ PITCH = [(30, 22, 17), (50, 36, 26), (74, 54, 38), (104, 78, 52)]
 CHAR = [(26, 21, 19), (44, 36, 32), (64, 54, 48)]   # a spent, unlit head
 FLAME = [(255, 252, 230), (255, 232, 140), (255, 186, 64), (236, 118, 34), (176, 60, 22)]
 WOOD_FIXED = [(58, 37, 21), (84, 55, 31), (112, 76, 44), (142, 100, 60), (172, 128, 82)]  # icons only
+# Neutral pale-ivory glass for belt lanterns & lampposts so the sprite never clashes with light tinting.
+LANTERN_GLASS = [(255, 254, 248), (240, 238, 228), (212, 210, 200), (172, 170, 162)]
+LANTERN_DARK = [(46, 50, 56), (68, 72, 78), (94, 98, 106)]
+LANTERN_HALO = (240, 238, 224)
 
 
 class Canvas:
@@ -348,7 +352,16 @@ def main(out):
     paste(ctop, 6, 1)
     paste(campfire_icon(cb, cl), 7, 1)
 
-    # ---- BELT LANTERN (32 x 32 at 0,2: NEUTRAL metal housing + warm glass core) ----
+    def neutral_glow(cv, cx, cy, radius, peak_alpha=56):
+        for y in range(cv.img.height):
+            for x in range(cv.img.width):
+                d = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
+                if d < radius and cv.empty(x, y):
+                    a = int(peak_alpha * (1 - d / radius) ** 2)
+                    if a > 0:
+                        cv.put(x, y, LANTERN_HALO, a)
+
+    # ---- BELT LANTERN (32 x 32 at 0,2: NEUTRAL metal housing + neutral pale glass) ----
     def belt_lantern():
         cv = Canvas(T, T, NEUTRAL)
         # Belt hook / ring at top
@@ -365,14 +378,14 @@ def main(out):
         for x in range(9, 23):
             cv.step(x, 10, 7 if x < 14 else 5 if x < 19 else 2)
             cv.step(x, 11, 4 if x < 16 else 1)
-        # Glass chamber + inner flame (fixed warm colours)
+        # Neutral luminous glass chamber (fixed pale ivory)
         for y in range(12, 24):
             for x in range(11, 21):
                 dx = abs(x - 15.5) / 4.5
                 dy = abs(y - 18.0) / 5.5
                 d = (dx * dx + dy * dy) ** 0.5
-                k = 0 if d < 0.35 else 1 if d < 0.65 else 2 if d < 0.92 else 3
-                cv.put(x, y, FLAME[k])
+                k = 0 if d < 0.38 else 1 if d < 0.68 else 2 if d < 0.94 else 3
+                cv.put(x, y, LANTERN_GLASS[k])
         # Metal side struts & vertical guard bar
         for y in range(12, 24):
             cv.step(10, y, 6); cv.step(11, y, 3)
@@ -385,10 +398,103 @@ def main(out):
         for x in range(11, 21):
             cv.step(x, 26, 5 if x < 16 else 2)
             cv.step(x, 27, 2 if x < 16 else 0)
-        glow(cv, 15.5, 18.0, 12)
+        neutral_glow(cv, 15.5, 18.0, 11)
         return cv.img
 
+    # ---- LAMPPOST (32 x 64, packed into row 2 cols 1..6) ----
+    # Base layer carries the NEUTRAL-ramp metal post, plinth, and lamp housing
+    # so the whole post tints with the belt lantern's metal. Overhang (y 0)
+    # holds the full lamp head + neutral glass in base layer (DF base-only y 0).
+    def lamppost_base():
+        cv = Canvas(T, 2 * T, NEUTRAL)
+        # Stepped plinth base (rows 57..62)
+        for x in range(CX - 5, CX + 6):
+            cv.step(x, 62, 1 if x > CX + 1 else 3 if x > CX - 2 else 5)
+            cv.step(x, 61, 2 if x > CX + 1 else 4 if x > CX - 2 else 6)
+        for x in range(CX - 3, CX + 4):
+            cv.step(x, 60, 2 if x > CX else 5)
+            cv.step(x, 59, 3 if x > CX else 6)
+        for x in range(CX - 2, CX + 3):
+            cv.step(x, 58, 3 if x > CX else 6)
+            cv.step(x, 57, 2 if x > CX else 5)
+        # Tall slender metal shaft (rows 30..56) with mid collar
+        for y in range(30, 57):
+            cv.step(CX - 1, y, 6 if y < 38 else 5)
+            cv.step(CX, y, 4 if y < 38 else 3)
+            cv.step(CX + 1, y, 1)
+        for x in range(CX - 2, CX + 3):
+            cv.step(x, 45, 6 if x < CX else 4 if x == CX else 2)
+            cv.step(x, 46, 4 if x < CX else 2 if x == CX else 1)
+        # Upper crossbar / lantern cradle (rows 27..29)
+        for x in range(CX - 4, CX + 5):
+            cv.step(x, 29, 5 if x < CX else 3 if x < CX + 3 else 1)
+            cv.step(x, 28, 7 if x < CX else 4 if x < CX + 3 else 2)
+        for x in range(CX - 3, CX + 4):
+            cv.step(x, 27, 6 if x < CX else 2)
+        # Lantern cage frame (rows 15..26)
+        for y in range(15, 27):
+            cv.step(CX - 4, y, 6); cv.step(CX - 3, y, 3)
+            cv.step(CX + 3, y, 3); cv.step(CX + 4, y, 1)
+            cv.step(CX, y, 5)
+        # Lantern peaked cap + finial (rows 8..14)
+        for x in range(CX - 5, CX + 6):
+            cv.step(x, 14, 7 if x < CX else 4 if x < CX + 3 else 1)
+            cv.step(x, 13, 6 if x < CX else 3 if x < CX + 3 else 1)
+        for x in range(CX - 3, CX + 4):
+            cv.step(x, 12, 7 if x < CX else 3)
+            cv.step(x, 11, 6 if x < CX else 2)
+        for x in range(CX - 1, CX + 2):
+            cv.step(x, 10, 7 if x <= CX else 3)
+        cv.step(CX, 9, 7); cv.step(CX, 8, 5)
+        return cv.img
+
+    def lamppost_overlay(lit):
+        cv = Canvas(T, 2 * T, NEUTRAL)
+        # Glass panes inside lantern cage (rows 15..26, leaving frame struts untouched)
+        for y in range(15, 27):
+            for x in range(CX - 2, CX + 3):
+                if x == CX:
+                    continue
+                if lit:
+                    dx = abs(x - CX) / 3.0
+                    dy = abs(y - 20.5) / 6.0
+                    d = (dx * dx + dy * dy) ** 0.5
+                    k = 0 if d < 0.4 else 1 if d < 0.72 else 2 if d < 0.96 else 3
+                    cv.put(x, y, LANTERN_GLASS[k])
+                else:
+                    k = 2 if y < 19 else 1 if y < 23 else 0
+                    cv.put(x, y, LANTERN_DARK[k])
+        # Subtle pale highlight on upper shaft collar when lit (y 1 tile)
+        if lit:
+            for y in range(32, 37):
+                cv.put(CX - 1, y, LANTERN_GLASS[1], 110)
+            neutral_glow(cv, CX, 20.5, 13, peak_alpha=60)
+        return cv.img
+
+    def lamppost_icon(base, overlay):
+        full = Image.new('RGBA', (T, 2 * T), (0, 0, 0, 0))
+        b = base.copy()
+        px = b.load()
+        for y in range(b.height):
+            for x in range(b.width):
+                r, g, bl, a = px[x, y]
+                if a and (r, g, bl) in NEUTRAL:
+                    k = NEUTRAL.index((r, g, bl))
+                    px[x, y] = IRON[min(4, k * 5 // 9)] + (a,)
+        full.alpha_composite(b)
+        full.alpha_composite(overlay)
+        return full.crop((0, 7, T, 39))
+
     paste(belt_lantern(), 0, 2)
+    lpb, lpl, lpu = lamppost_base(), lamppost_overlay(True), lamppost_overlay(False)
+    paste(lpb.crop((0, T, T, 2 * T)), 1, 2)
+    paste(lpu.crop((0, T, T, 2 * T)), 2, 2)
+    paste(lpl.crop((0, T, T, 2 * T)), 3, 2)
+    for col, ov in [(4, lpl), (5, lpu)]:
+        top = lpb.crop((0, 0, T, T))
+        top.alpha_composite(ov.crop((0, 0, T, T)))
+        paste(top, col, 2)
+    paste(lamppost_icon(lpb, lpl), 6, 2)
     sheet.save(out)
     print('wrote', out, sheet.size)
 
