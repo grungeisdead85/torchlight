@@ -233,7 +233,7 @@
 // =====================================================================
 // CONSTANTS
 // =====================================================================
-static const uint32_t LAYOUT = 12;
+static const uint32_t LAYOUT = 17;
 static const size_t TILE_SLOT = 4;      // renderer::update_viewport_tile(vp, x, y)
 static const size_t ALL_SLOT = 6;       // renderer::update_all(): the UI, last thing in display()
 static const size_t RENDER_SLOT = 13;   // renderer::render (present), only checked, never patched
@@ -244,17 +244,20 @@ static const int32_t MOST_LEVELS = 4096;
 static const int MOST_DEPTH = 8;        // levels below the view walked down through open tiles
 static const int MOST_LOWER = 16;       // lower viewports looked at, at most
 static const int TT_TABLE = 2048;       // tiletype numbers the open table covers
-static const int MAX_LIGHTS = 4096;     // lights in the list, at most (stage 6G: 1024 left most caverns' glows out)
+static const int MAX_LIGHTS = 8192;     // lights in the list, at most
 static const int MOST_RADIUS = 20;      // a torch's or fire's radius, at most (tiles)
 static const int MOST_GLOW = 12;        // magma's glow, at most (tiles)
-static const int KIND_TORCH = 1, KIND_FIRE = 2, KIND_CAMPFIRE = 3, KIND_GLOW = 4;   // a light's kind (lights.lua),
-                                        // in kind's low byte; a glow carries its colour above it (GLOWS)
+static const int KIND_TORCH = 1, KIND_FIRE = 2, KIND_CAMPFIRE = 3, KIND_HELD_TORCH = 4, KIND_LANTERN = 5;
+static const int KIND_MAT_BASE = 16, MAT_KINDS = 18;   // 16..25 plant_*, 26..33 metal_* (16 = wild trees)
+                                        // in kind's low byte; material glows carry RGB in the upper 24 bits
 static const int MOST_GLOW_RADIUS = 12; // a glowing plant's radius, at most (tiles)
 static const double MIDSUMMER_DAY = 126.0;   // SEASONS: 15 Malachite, from 0 at 1 Granite
 static const double DAYS_PER_YEAR = 336.0;
 static const int FIELD_SIDE = 2 * MOST_RADIUS + 1;
 static const int FIELD_REFRESH = 100;   // plans between two makings of the same light's field
+static const int SDL_BLENDMODE_ADD = 0x2;   // dst = src + dst (src alpha 255): soft bloom for point lights
 static const int SDL_BLENDMODE_MUL = 0x8;   // SDL 2.0.12+: dst = src * dst (src alpha 255)
+static const uint32_t ADD_BLOOM = 60;       // additive glow strength out of 255 (~23%, scaled by darkness)
 static const int64_t TICKS_PER_YEAR = 403200;
 
 enum : uint8_t { CLS_SKY = 0, CLS_UNDER = 1, CLS_COVERED = 2 };
@@ -391,24 +394,30 @@ struct Block {
     double   light_us_max;      // 2592
     uint8_t  tt_block[TT_TABLE];// 2600 Lua: 1 where a tile stops light (basic shape Wall)
     struct Light { int32_t x, y, z; uint32_t kind; } lights[MAX_LIGHTS];   // 4648 (KIND_*: torch stand, fire, campfire)
-    // ---- LAYOUT 6 ----
-    uint32_t season_swing;      // 70184 Lua: SEASONS, the day's share swings this much each way, in thousandths
-    uint32_t sunrise_at;        // 70188 DLL: today's sunrise, thousandths of the cycle from midnight
-    uint32_t sunset_at;         // 70192 DLL: today's sunset
-    uint32_t pad8;              // 70196
+    // ---- LAYOUT 6 (shifted +65536 in layout 13 for 8192 lights) ----
+    uint32_t season_swing;      // 135720 Lua: SEASONS, the day's share swings this much each way, in thousandths
+    uint32_t sunrise_at;        // 135724 DLL: today's sunrise, thousandths of the cycle from midnight
+    uint32_t sunset_at;         // 135728 DLL: today's sunset
+    uint32_t pad8;              // 135732
     // ---- LAYOUT 7 ----
-    uint32_t magma_mask;        // 70200 Lua: the designation's liquid_type bit (set: magma)
-    uint32_t magma_radius;      // 70204 Lua: tiles magma's glow reaches (MAGMA), 0 none
-    uint32_t magma_rgb;         // 70208 Lua: magma's light at its brightest, 0xRRGGBB
-    uint32_t fire_radius;       // 70212 Lua: tiles a fire's light reaches (FIRES)
-    uint32_t fire_rgb;          // 70216 Lua: a fire's light at its brightest
-    uint32_t magma_cells_last;  // 70220 DLL: cells showing magma in the last plan
-    uint32_t glow_cells_last;   // 70224 DLL: cells magma's glow reached in the last plan
-    uint32_t glow_radius;       // 70228 Lua (layout 8): tiles a glowing plant's light reaches (GLOWS)
-    // ---- LAYOUT 10 ----
-    uint32_t glow_gain;         // 70232 Lua: a glow's light in hundredths of its colour (100: as sent, up to 300)
-    uint32_t pad10;             // 70236
-};                              // 70240 bytes
+    uint32_t magma_mask;        // 135736 Lua: the designation's liquid_type bit (set: magma)
+    uint32_t magma_radius;      // 135740 Lua: tiles magma's glow reaches (MAGMA), 0 none
+    uint32_t magma_rgb;         // 135744 Lua: magma's light at its brightest, 0xRRGGBB
+    uint32_t fire_radius;       // 135748 Lua: tiles a fire's light reaches (FIRES)
+    uint32_t fire_rgb;          // 135752 Lua: a fire's light at its brightest
+    uint32_t magma_cells_last;  // 135756 DLL: cells showing magma in the last plan
+    uint32_t glow_cells_last;   // 135760 DLL: cells magma's glow reached in the last plan
+    // ---- LAYOUT 17 ----
+    uint32_t held_torch_radius; // 135764 Lua: equipped off-hand torch (0 none)
+    uint32_t held_torch_rgb;    // 135768
+    uint32_t lantern_radius;    // 135772 Lua: worn belt lantern (0 none)
+    uint32_t lantern_rgb;       // 135776
+    uint32_t campfire_radius;   // 135780 Lua: campfire radius (0 none)
+    uint32_t campfire_rgb;      // 135784 Lua: campfire light at its brightest (torch hue)
+    uint32_t mat_radius[MAT_KINDS]; // 135788 Lua: 0..9 plant_*, 10..17 metal_*
+    uint32_t mat_gain[MAT_KINDS];   // 135860 Lua: strength 0..300 for each
+    uint32_t pad17;             // 135932
+};                              // 135936 bytes
 #pragma pack(pop)
 
 static_assert(offsetof(Block, map_ready) == 36, "Block layout");
@@ -430,9 +439,12 @@ static_assert(offsetof(Block, force_phase) == 2544, "Block layout");
 static_assert(offsetof(Block, light_us_total) == 2584, "Block layout");
 static_assert(offsetof(Block, tt_block) == 2600, "Block layout");
 static_assert(offsetof(Block, lights) == 4648, "Block layout");
-static_assert(offsetof(Block, season_swing) == 70184, "Block layout");
-static_assert(offsetof(Block, magma_mask) == 70200, "Block layout");
-static_assert(sizeof(Block) == 70240, "Block layout");
+static_assert(offsetof(Block, season_swing) == 135720, "Block layout");
+static_assert(offsetof(Block, magma_mask) == 135736, "Block layout");
+static_assert(offsetof(Block, held_torch_radius) == 135764, "Block layout");
+static_assert(offsetof(Block, mat_radius) == 135788, "Block layout");
+static_assert(offsetof(Block, mat_gain) == 135860, "Block layout");
+static_assert(sizeof(Block) == 135936, "Block layout");
 
 static Block g_block;   // zeroed at load: nothing happens until Lua fills it
 static Block& B = g_block;
@@ -466,11 +478,14 @@ static uint8_t*  g_glow = nullptr;       // MAGMA: each cell's distance to magma
 static uint16_t* g_light = nullptr;      // TORCHES: light reaching each cell, 3 channels a cell (0 to 255 each)
 static uint32_t* g_cell_rgb = nullptr;   // a colour a cell
 static uint32_t* g_corner = nullptr;     // a colour a corner, 0xFFRRGGBB
+static uint32_t* g_add_rgb = nullptr;    // additive bloom a cell, 0x00RRGGBB
+static uint32_t* g_add_corner = nullptr; // additive bloom a corner, 0x00RRGGBB
 // ---- WHAT EACH CELL WAS LAST LIT WITH (main thread) ----
 // Its four corners as drawn, TL TR BL BR; 0 means not lit yet (any real
 // corner has 0xFF in the top byte). Remade, all 0, when the view's size
 // changes: every cell is then redrawn here once.
 static uint32_t* g_drawn = nullptr;
+static uint32_t* g_drawn_add = nullptr;
 static uint8_t*  g_mark = nullptr;       // 1: DF drew the cell this frame
 static int32_t   g_alloc_cells = 0;      // cells the arrays above hold
 static int32_t*  g_list = nullptr;       // this frame's cells to light, DF's then ours
@@ -694,7 +709,7 @@ static uint32_t sky_colour(double day, double cover, double moon) {
 // shows nothing there). A hidden tile: UNDER (DF shows it black anyway).
 // `q`, if given, gets what the walk found (THE CELL PROBE).
 struct Walk { int32_t z; uint32_t depth, tt, des, why; };
-static const uint8_t TILE_MAGMA = 1, TILE_WALL = 2;   // MAGMA: what a cell's shown tile is
+static const uint8_t TILE_MAGMA = 1, TILE_WALL = 2, TILE_HIDDEN = 4;   // what a cell's shown tile is
 static uint8_t cell_class(int32_t x, int32_t y, int32_t z, Walk* q = nullptr, int32_t* shown_z = nullptr,
                           uint8_t* shown_tile = nullptr) {
     Walk w = { z, 0, 0, 0, 0 };
@@ -719,6 +734,7 @@ static uint8_t cell_class(int32_t x, int32_t y, int32_t z, Walk* q = nullptr, in
         uint8_t t = 0;
         if (w.why == 2 && (w.des & B.magma_mask)) t |= TILE_MAGMA;
         if (w.why == 1 && w.tt < (uint32_t)TT_TABLE && B.tt_block[w.tt]) t |= TILE_WALL;
+        if (w.why == 3) t |= TILE_HIDDEN;
         *shown_tile = t;
     }
     return c;
@@ -740,9 +756,41 @@ static uint32_t g_plan_count = 0;
 static inline bool blocks_light(int32_t x, int32_t y, int32_t z, bool glow) {
     const uint8_t* blk = block_at(x, y, z);
     if (!blk) return true;
-    const uint16_t tt = ((const uint16_t*)(blk + B.off_tiletype))[tile_of(x, y)];
-    if (tt >= TT_TABLE) return false;
-    return glow ? B.tt_block[tt] == 1 : B.tt_block[tt] != 0;
+    const int t = tile_of(x, y);
+    const uint16_t tt = ((const uint16_t*)(blk + B.off_tiletype))[t];
+    const uint8_t b = tt < TT_TABLE ? B.tt_block[tt] : 0;
+    if (glow ? b == 1 : b != 0) return true;
+    const uint32_t des = ((const uint32_t*)(blk + B.off_designation))[t];
+    if ((des & B.hidden_mask) && b != 2) return true;
+    return false;
+}
+
+// True when a light sits in an unrevealed area. For a hidden tree/mushroom
+// interior tile (e.g. TreeCapInterior inside a revealed cap), walk up to 3
+// tiles cardinally stopping at rock walls to see if the cap itself is revealed.
+static bool light_hidden(int32_t x, int32_t y, int32_t z, bool glow) {
+    const uint8_t* blk = block_at(x, y, z);
+    if (!blk) return true;
+    const int t = tile_of(x, y);
+    const uint32_t des = ((const uint32_t*)(blk + B.off_designation))[t];
+    if (!(des & B.hidden_mask)) return false;
+    if (!glow) return true;
+    const uint16_t tt = ((const uint16_t*)(blk + B.off_tiletype))[t];
+    if (tt >= TT_TABLE || B.tt_block[tt] != 2) return true;
+    static const int32_t dirs[4][2] = { {1, 0}, {-1, 0}, {0, 1}, {0, -1} };
+    for (int k = 0; k < 4; k++) {
+        for (int d = 1; d <= 3; d++) {
+            const uint8_t* nb = block_at(x + dirs[k][0] * d, y + dirs[k][1] * d, z);
+            if (!nb) break;
+            const int nt = tile_of(x + dirs[k][0] * d, y + dirs[k][1] * d);
+            const uint16_t ntt = ((const uint16_t*)(nb + B.off_tiletype))[nt];
+            const uint8_t b = ntt < TT_TABLE ? B.tt_block[nt] : 0;
+            if (b == 1) break;
+            const uint32_t nd = ((const uint32_t*)(nb + B.off_designation))[nt];
+            if (!(nd & B.hidden_mask)) return false;
+        }
+    }
+    return true;
 }
 
 // A light's field (TORCHES, top): falloff, and the straight line to each
@@ -836,11 +884,17 @@ static void light_cells(int32_t wx, int32_t wy, int32_t dx, int32_t dy) {
     g_plan_count++;
     const int32_t n = dx * dy;
     memset(g_light, 0, (size_t)n * 3 * 2);
+    memset(g_add_rgb, 0, (size_t)n * 4);
     uint32_t count = B.light_count < (uint32_t)MAX_LIGHTS ? B.light_count : MAX_LIGHTS;
     auto radius_of = [](uint32_t v) { int32_t r = (int32_t)v; return r < 1 ? 1 : r > MOST_RADIUS ? MOST_RADIUS : r; };
+    auto mat_r = [](uint32_t v) { return v > (uint32_t)MOST_GLOW_RADIUS ? MOST_GLOW_RADIUS : (int32_t)v; };
+    auto opt_r = [](uint32_t v) { return v > (uint32_t)MOST_RADIUS ? MOST_RADIUS : (int32_t)v; };
     const int32_t torch_r = radius_of(B.torch_radius), fire_r = radius_of(B.fire_radius);
-    const int32_t glow_r = B.glow_radius > (uint32_t)MOST_GLOW_RADIUS ? MOST_GLOW_RADIUS : radius_of(B.glow_radius);
-    const uint32_t trgb = B.torch_rgb & 0xFFFFFF, frgb = B.fire_rgb & 0xFFFFFF;
+    const int32_t held_torch_r = opt_r(B.held_torch_radius), lantern_r = opt_r(B.lantern_radius),
+                  campfire_r = opt_r(B.campfire_radius);
+    const uint32_t trgb = B.torch_rgb & 0xFFFFFF, frgb = B.fire_rgb & 0xFFFFFF,
+                   htrgb = B.held_torch_rgb & 0xFFFFFF, lrgb = B.lantern_rgb & 0xFFFFFF,
+                   crgb = B.campfire_rgb & 0xFFFFFF;
 
     // ---- MAGMA: its glow, from each cell's distance to magma ----
     const uint32_t glowing = magma_glow(dx, dy);
@@ -871,22 +925,30 @@ static void light_cells(int32_t wx, int32_t wy, int32_t dx, int32_t dy) {
         // (GLOWS) a glowing plant its own colour, sent in the kind's upper 24 bits
         const uint32_t kind = L.kind & 255;
         if (!kind) continue;   // (an empty slot: lights.lua keeps each light in its slot while it lasts)
-        int32_t r; uint32_t rgb;
+        const bool is_plant = kind == (uint32_t)KIND_MAT_BASE;
+        int32_t r = 0; uint32_t rgb = 0, gain = 100;
         if (kind == (uint32_t)KIND_TORCH) { r = torch_r; rgb = trgb; }
-        else if (kind == (uint32_t)KIND_GLOW) { r = glow_r; rgb = L.kind >> 8; }
-        else { r = fire_r; rgb = frgb; }
-        // (GLOWS) a glow's colour is sent at full hue; glow_gain sets its
-        // brightness, past 255 a channel too: the cap below keeps the hue,
-        // so a strong glow spreads a full-colour pool rather than whitening
-        const uint32_t gain = kind == (uint32_t)KIND_GLOW ? (B.glow_gain > 300 ? 300 : B.glow_gain) : 100;
+        else if (kind == (uint32_t)KIND_FIRE) { r = fire_r; rgb = frgb; }
+        else if (kind == (uint32_t)KIND_CAMPFIRE) { r = campfire_r; rgb = crgb; }
+        else if (kind == (uint32_t)KIND_HELD_TORCH) { r = held_torch_r; rgb = htrgb; }
+        else if (kind == (uint32_t)KIND_LANTERN) { r = lantern_r; rgb = lrgb; }
+        else if (kind >= (uint32_t)KIND_MAT_BASE && kind < (uint32_t)(KIND_MAT_BASE + MAT_KINDS)) {
+            const uint32_t idx = kind - (uint32_t)KIND_MAT_BASE;
+            r = mat_r(B.mat_radius[idx]);
+            gain = B.mat_gain[idx];
+            rgb = L.kind >> 8;
+        }
+        if (r <= 0 || gain == 0) continue;
+        if (gain > 300) gain = 300;
         const uint32_t tr = ((rgb >> 16) & 255) * gain / 100, tg = ((rgb >> 8) & 255) * gain / 100,
                        tb = (rgb & 255) * gain / 100;
         if (L.x + r < wx || L.x - r >= wx + dx || L.y + r < wy || L.y - r >= wy + dy) continue;
+        if (light_hidden(L.x, L.y, L.z, is_plant)) continue;
         Field& F = g_fields[k];
         if (!F.ok || F.x != L.x || F.y != L.y || F.z != L.z || F.r != r ||
-            F.glow != (kind == (uint32_t)KIND_GLOW) ||
+            F.glow != is_plant ||
             (g_plan_count + k) % FIELD_REFRESH == 0)
-            make_field(F, L.x, L.y, L.z, r, kind == (uint32_t)KIND_GLOW);
+            make_field(F, L.x, L.y, L.z, r, is_plant);
         in_view++;
         for (int32_t ox = -r; ox <= r; ox++) {
             const int32_t sx = L.x + ox - wx;
@@ -908,6 +970,7 @@ static void light_cells(int32_t wx, int32_t wy, int32_t dx, int32_t dy) {
     }
     uint32_t lit = 0;
     for (int32_t i = 0; i < n; i++) {
+        if (g_cell_tile[i] & TILE_HIDDEN) continue;
         const uint16_t* c = g_light + (size_t)i * 3;
         if (!c[0] && !c[1] && !c[2]) continue;
         const uint32_t base = g_cell_rgb[i];
@@ -916,13 +979,16 @@ static void light_cells(int32_t wx, int32_t wy, int32_t dx, int32_t dy) {
         // clipped sum whitens (red caps first, then green, then blue
         // catches up), so a wildfire read as daylight in stage 6.
         const uint32_t top = c[0] > c[1] ? (c[0] > c[2] ? c[0] : c[2]) : (c[1] > c[2] ? c[1] : c[2]);
-        uint32_t out = 0;
+        uint32_t out = 0, add = 0;
         for (int ch = 0; ch < 3; ch++) {
             const uint32_t dark = (base >> (8 * (2 - ch))) & 255;
             const uint32_t light = top > 255 ? c[ch] * 255 / top : c[ch];
             out |= (255 - (255 - dark) * (255 - light) / 255) << (8 * (2 - ch));
+            const uint32_t a = light * (255 - dark) * ADD_BLOOM / (255 * 255);
+            add |= (a > 255 ? 255 : a) << (8 * (2 - ch));
         }
         g_cell_rgb[i] = out;
+        g_add_rgb[i] = add;
         lit++;
     }
     B.lights_in_view = in_view;
@@ -938,7 +1004,8 @@ static void light_cells(int32_t wx, int32_t wy, int32_t dx, int32_t dy) {
 static bool size_arrays(int32_t dx, int32_t dy) {
     if (dx == g_dx && dy == g_dy && g_cls) return true;
     const int32_t n = dx * dy, nc = (dx + 1) * (dy + 1);
-    free(g_cls); free(g_cell_rgb); free(g_corner); free(g_drawn); free(g_mark); free(g_list);
+    free(g_cls); free(g_cell_rgb); free(g_corner); free(g_add_rgb); free(g_add_corner);
+    free(g_drawn); free(g_drawn_add); free(g_mark); free(g_list);
     free(g_cell_z); free(g_light); free(g_cell_tile); free(g_glow);
     g_cell_z = (int32_t*)calloc((size_t)n, 4);
     g_cell_tile = (uint8_t*)calloc((size_t)n, 1);
@@ -947,15 +1014,20 @@ static bool size_arrays(int32_t dx, int32_t dy) {
     g_cls = (uint8_t*)calloc((size_t)n, 1);
     g_cell_rgb = (uint32_t*)calloc((size_t)n, 4);
     g_corner = (uint32_t*)calloc((size_t)nc, 4);
+    g_add_rgb = (uint32_t*)calloc((size_t)n, 4);
+    g_add_corner = (uint32_t*)calloc((size_t)nc, 4);
     g_drawn = (uint32_t*)calloc((size_t)n * 4, 4);
+    g_drawn_add = (uint32_t*)calloc((size_t)n * 4, 4);
     g_mark = (uint8_t*)calloc((size_t)n, 1);
     g_list = (int32_t*)calloc((size_t)n, 4);
-    if (!g_cls || !g_cell_rgb || !g_corner || !g_drawn || !g_mark || !g_list || !g_cell_z || !g_light ||
-        !g_cell_tile || !g_glow) {
-        free(g_cls); free(g_cell_rgb); free(g_corner); free(g_drawn); free(g_mark); free(g_list);
+    if (!g_cls || !g_cell_rgb || !g_corner || !g_add_rgb || !g_add_corner || !g_drawn || !g_drawn_add ||
+        !g_mark || !g_list || !g_cell_z || !g_light || !g_cell_tile || !g_glow) {
+        free(g_cls); free(g_cell_rgb); free(g_corner); free(g_add_rgb); free(g_add_corner);
+        free(g_drawn); free(g_drawn_add); free(g_mark); free(g_list);
         free(g_cell_z); free(g_light); free(g_cell_tile); free(g_glow);
         g_cell_tile = g_glow = nullptr;
-        g_cls = nullptr; g_cell_rgb = g_corner = g_drawn = nullptr; g_mark = nullptr; g_list = nullptr;
+        g_cls = nullptr; g_cell_rgb = g_corner = g_add_rgb = g_add_corner = nullptr;
+        g_drawn = g_drawn_add = nullptr; g_mark = nullptr; g_list = nullptr;
         g_cell_z = nullptr; g_light = nullptr;
         g_dx = g_dy = 0; g_alloc_cells = 0;
         return false;
@@ -1021,14 +1093,19 @@ static void plan() {
     // ---- EACH CORNER: the mean of the (up to four) cells round it ----
     for (int32_t cx = 0; cx <= dx; cx++)
         for (int32_t cy = 0; cy <= dy; cy++) {
-            uint32_t r = 0, g = 0, b = 0, n = 0;
+            uint32_t r = 0, g = 0, b = 0, ar = 0, ag = 0, ab = 0, n = 0;
             for (int32_t ax = cx - 1; ax <= cx; ax++)
                 for (int32_t ay = cy - 1; ay <= cy; ay++) {
                     if (ax < 0 || ay < 0 || ax >= dx || ay >= dy) continue;
-                    const uint32_t c = g_cell_rgb[ax * dy + ay];
-                    r += (c >> 16) & 255; g += (c >> 8) & 255; b += c & 255; n++;
+                    const int32_t ci = ax * dy + ay;
+                    const uint32_t c = g_cell_rgb[ci], a = g_add_rgb[ci];
+                    r += (c >> 16) & 255; g += (c >> 8) & 255; b += c & 255;
+                    ar += (a >> 16) & 255; ag += (a >> 8) & 255; ab += a & 255;
+                    n++;
                 }
-            g_corner[cx * (dy + 1) + cy] = 0xFF000000u | (((r + n / 2) / n) << 16) | (((g + n / 2) / n) << 8) | ((b + n / 2) / n);
+            const int32_t ki = cx * (dy + 1) + cy;
+            g_corner[ki] = 0xFF000000u | (((r + n / 2) / n) << 16) | (((g + n / 2) / n) << 8) | ((b + n / 2) / n);
+            g_add_corner[ki] = (((ar + n / 2) / n) << 16) | (((ag + n / 2) / n) << 8) | ((ab + n / 2) / n);
         }
 
     const double us = (ticks_now() - t0) * g_us_per_tick;
@@ -1063,11 +1140,24 @@ static void tile_hook(void* self, void* vp, int32_t x, int32_t y) {
 
 // The four corners a cell is lit with, TL TR BL BR.
 static inline void corners_of(int32_t i, uint32_t out[4]) {
+    if (g_cell_tile[i] & TILE_HIDDEN) {
+        const uint32_t u = 0xFF000000u | (B.under_rgb & 0xFFFFFF);
+        out[0] = out[1] = out[2] = out[3] = u;
+        return;
+    }
     const int32_t x = i / g_dy, y = i % g_dy, s = g_dy + 1;
     out[0] = g_corner[x * s + y];
     out[1] = g_corner[(x + 1) * s + y];
     out[2] = g_corner[x * s + y + 1];
     out[3] = g_corner[(x + 1) * s + y + 1];
+}
+static inline void add_corners_of(int32_t i, uint32_t out[4]) {
+    if (g_cell_tile[i] & TILE_HIDDEN) { out[0] = out[1] = out[2] = out[3] = 0; return; }
+    const int32_t x = i / g_dy, y = i % g_dy, s = g_dy + 1;
+    out[0] = g_add_corner[x * s + y];
+    out[1] = g_add_corner[(x + 1) * s + y];
+    out[2] = g_add_corner[x * s + y + 1];
+    out[3] = g_add_corner[(x + 1) * s + y + 1];
 }
 
 // SLOT 6: the cells whose light changed redrawn (A CHANGE OF LIGHT), then
@@ -1090,12 +1180,16 @@ static void all_hook(void* self) {
                 if (vp_active(lv) && vp_dx(lv) == g_dx && vp_dy(lv) == g_dy) lower[nl++] = lv;
             }
             const int32_t n = g_dx * g_dy;
-            uint32_t want[4];
+            uint32_t want[4], want_add[4];
             for (int32_t i = 0; i < n; i++) {
                 if (g_mark[i]) continue;
                 corners_of(i, want);
+                add_corners_of(i, want_add);
                 const uint32_t* had = g_drawn + (size_t)i * 4;
-                if (had[0] == want[0] && had[1] == want[1] && had[2] == want[2] && had[3] == want[3]) continue;
+                const uint32_t* had_add = g_drawn_add + (size_t)i * 4;
+                if (had[0] == want[0] && had[1] == want[1] && had[2] == want[2] && had[3] == want[3] &&
+                    had_add[0] == want_add[0] && had_add[1] == want_add[1] &&
+                    had_add[2] == want_add[2] && had_add[3] == want_add[3]) continue;
                 const int32_t x = i / g_dy, y = i % g_dy;
                 for (int k = 0; k < nl; k++) g_tile_original(self, lower[k], x, y);
                 g_tile_original(self, mvp, x, y);
@@ -1104,7 +1198,7 @@ static void all_hook(void* self) {
             }
         }
 
-        // ---- THE LIGHT PASS: every listed cell, one SDL call ----
+        // ---- THE LIGHT PASS: every listed cell, one SDL call (+ additive bloom) ----
         if (g_list_n > 0) {
             const uint8_t* r = (const uint8_t*)self;
             const int32_t zoom = *(const int32_t*)(r + B.off_zoom);
@@ -1134,6 +1228,28 @@ static void all_hook(void* self) {
                 SDL_GetRenderDrawBlendMode_(sdl, &old_mode);
                 SDL_SetRenderDrawBlendMode_(sdl, SDL_BLENDMODE_MUL);
                 SDL_RenderGeometry_(sdl, nullptr, g_verts, g_list_n * 4, g_idx, g_list_n * 6);
+                int32_t add_n = 0;
+                for (int32_t k = 0; k < g_list_n; k++) {
+                    const int32_t i = g_list[k];
+                    add_corners_of(i, c);
+                    memcpy(g_drawn_add + (size_t)i * 4, c, sizeof c);
+                    if (!(c[0] | c[1] | c[2] | c[3])) continue;
+                    const int32_t x = i / g_dy, y = i % g_dy;
+                    const float x0 = (float)((zoom * 32 * x) / 128 + ox), y0 = (float)((zoom * 32 * y) / 128 + oy);
+                    const float x1 = x0 + (float)px, y1 = y0 + (float)px;
+                    Vertex* v = g_verts + add_n * 4;
+                    const float xs[4] = {x0, x1, x0, x1}, ys[4] = {y0, y0, y1, y1};
+                    for (int q = 0; q < 4; q++) {
+                        v[q].x = xs[q]; v[q].y = ys[q];
+                        v[q].r = (uint8_t)(c[q] >> 16); v[q].g = (uint8_t)(c[q] >> 8); v[q].b = (uint8_t)c[q]; v[q].a = 255;
+                        v[q].u = v[q].v = 0;
+                    }
+                    add_n++;
+                }
+                if (add_n > 0) {
+                    SDL_SetRenderDrawBlendMode_(sdl, SDL_BLENDMODE_ADD);
+                    SDL_RenderGeometry_(sdl, nullptr, g_verts, add_n * 4, g_idx, add_n * 6);
+                }
                 SDL_SetRenderDrawBlendMode_(sdl, old_mode);
             }
             B.frames_lit++;
@@ -1156,6 +1272,7 @@ static void all_hook(void* self) {
         // isn't kept, so none counts as lit any more: the next lit frame
         // relights every cell, so none is left unlit while marked lit.
         if (g_drawn) memset(g_drawn, 0, (size_t)g_alloc_cells * 16);
+        if (g_drawn_add) memset(g_drawn_add, 0, (size_t)g_alloc_cells * 16);
         B.unplanned++;
     }
     for (int32_t k = 0; k < g_list_n; k++) g_mark[g_list[k]] = 0;
@@ -1265,8 +1382,10 @@ extern "C" __declspec(dllexport) void dfhooks_init() {
     B.force_phase = B.force_moon = B.force_cover = -1;   // (FORCING off)
     B.torch_radius = 7;
     B.fire_radius = 6;
-    B.glow_radius = 4;
-    B.glow_gain = 100;
+    B.held_torch_radius = 6; B.held_torch_rgb = 0xBF8045;
+    B.lantern_radius = 9; B.lantern_rgb = 0xE6B86E;
+    B.campfire_radius = 10; B.campfire_rgb = 0xE69A53;
+    for (int i = 0; i < MAT_KINDS; i++) { B.mat_radius[i] = 3; B.mat_gain[i] = 60; }
     B.cycle_ticks = 1200;
     B.dusk_ticks = 100;
     B.sdl_ok = find_sdl() ? 1 : 0;
@@ -1305,6 +1424,7 @@ extern "C" __declspec(dllexport) void dfhooks_prerender() {
             B.full_redraws++;
             // nothing counts as lit any more: on, every cell is lit afresh
             if (g_drawn) memset(g_drawn, 0, (size_t)g_alloc_cells * 16);
+            if (g_drawn_add) memset(g_drawn_add, 0, (size_t)g_alloc_cells * 16);
         }
         log_line("change %u: lighting %s.", B.change, g_draw_on ? "on" : "off");
         B.change_done = B.change;
@@ -1323,7 +1443,8 @@ extern "C" __declspec(dllexport) void dfhooks_shutdown() {
              (long long)B.df_cells, (long long)B.own_cells, (long long)B.full_frames, (long long)B.unplanned,
              (long long)B.full_redraws, B.plans ? B.plan_us_total / (double)B.plans : 0.0, B.plan_us_max,
              B.frames_lit ? B.draw_us_total / (double)B.frames_lit : 0.0, B.draw_us_max);
-    free(g_cls); free(g_cell_rgb); free(g_corner); free(g_drawn); free(g_mark); free(g_list);
-    free(g_cell_z); free(g_light); free(g_fields);
+    free(g_cls); free(g_cell_rgb); free(g_corner); free(g_add_rgb); free(g_add_corner);
+    free(g_drawn); free(g_drawn_add); free(g_mark); free(g_list);
+    free(g_cell_z); free(g_light); free(g_cell_tile); free(g_glow); free(g_fields);
     if (g_log) { fclose(g_log); g_log = nullptr; }
 }

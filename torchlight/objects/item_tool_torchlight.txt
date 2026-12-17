@@ -2,20 +2,33 @@ item_tool_torchlight
 
 [OBJECT:ITEM]
 
-The torch: made in pairs from one log at the carpenter's workshop
-(reaction_torchlight.txt), and the build item for the torch stand
-(building_torchlight.txt). An unlit torch gives no light; only a torch
-built into a stand is lit.
+The torch: four made from one log at the carpenter's workshop
+(reaction_torchlight.txt), used to build torch stands
+(building_torchlight.txt) and carried in the off-hand by civilians and
+squads. Unlit on the ground or while hauled; lit when built into a stand
+or equipped by an awake unit. Not granted to civ shield_type so only the
+4-per-log reaction crafts it.
 
-NO_DEFAULT_JOB: no carpenter job of DF's own makes it, only the reaction.
-A tool made by a reaction needs no civ permission (the reaction is the
-permission), so no TOOL grant is made for it.
-
-[ITEM_TOOL:ITEM_TOOL_TORCHLIGHT_TORCH]
+[ITEM_SHIELD:ITEM_SHIELD_TORCHLIGHT_TORCH]
 	[NAME:torch:torches]
-	[VALUE:5]
-	[WOOD_MAT]
-	[NO_DEFAULT_JOB]
-	[TILE:19]
-	[SIZE:1000]
+	[ARMORLEVEL:0]
+	[BLOCKCHANCE:1]
+	[UPSTEP:0]
 	[MATERIAL_SIZE:1]
+
+The belt lantern: forged from one metal bar at the metalsmith's forge
+(granted to the fort civ at map load). Worn on the outer COVER layer of
+the lower body with minimal coverage and bulk so it stacks over trousers,
+armor and cloaks without occupying either hand or colliding with uniforms.
+
+[ITEM_PANTS:ITEM_PANTS_TORCHLIGHT_LANTERN]
+	[NAME:belt lantern:belt lanterns]
+	[ARMORLEVEL:0]
+	[LBSTEP:0]
+	[LAYER:COVER]
+	[COVERAGE:10]
+	[LAYER_SIZE:5]
+	[LAYER_PERMIT:100]
+	[MATERIAL_SIZE:3]
+	[METAL]
+	[HARD]

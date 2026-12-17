@@ -46,7 +46,7 @@ import sys
 from PIL import Image
 
 T = 32
-COLS, ROWS = 8, 2
+COLS, ROWS = 8, 3
 
 
 def hexc(h):
@@ -258,6 +258,137 @@ def main(out):
         top = sb.crop((0, 0, T, T))
         top.alpha_composite(ov.crop((0, 0, T, T)))
         paste(top, col, 0)
+
+    # ---- CAMPFIRE (32 x 64, packed into row 1's free cells) ----
+    STONE = [(40, 38, 42), (62, 59, 64), (88, 84, 90), (116, 111, 118)]
+
+    def campfire_base():
+        cv = Canvas(T, 2 * T)
+        rng = random.Random(19)
+        for i in range(17):
+            x, y = 7 + i, 55 - i // 2
+            g = 1 if rng.random() < 0.25 else 0
+            cv.step(x, y - 1, 7 - g); cv.step(x, y, 5 - g); cv.step(x, y + 1, 2)
+        for i in range(16):
+            x, y = 8 + i, 47 + i // 2
+            g = 1 if rng.random() < 0.25 else 0
+            cv.step(x, y - 1, 6 - g); cv.step(x, y, 4 - g); cv.step(x, y + 1, 1)
+        for y in range(45, 53):
+            cv.step(14, y, 6); cv.step(15, y, 4); cv.step(16, y, 2)
+        return cv.img
+
+    def campfire_overlay(lit):
+        cv = Canvas(T, 2 * T)
+        rng = random.Random(23)
+        stones = [
+            (15, 45, 3, 2), (9, 46, 3, 2), (21, 46, 3, 2),
+            (5, 50, 2, 2), (25, 50, 2, 2),
+            (6, 54, 3, 2), (24, 54, 3, 2),
+            (10, 57, 3, 2), (20, 57, 3, 2), (15, 58, 3, 2),
+        ]
+        for (sx, sy, rw, rh) in stones:
+            for dy in range(-rh, rh + 1):
+                for dx in range(-rw, rw + 1):
+                    if (dx / (rw + 0.3)) ** 2 + (dy / (rh + 0.3)) ** 2 > 1.0:
+                        continue
+                    px, py = sx + dx, sy + dy
+                    inward = (px - CX) * (sx - CX) + (py - 51) * (sy - 51) < 0
+                    if lit and inward and dy <= 0:
+                        cv.put(px, py, IRON_WARM)
+                    else:
+                        k = 3 if dy < 0 else 2 if dy == 0 else 1 if dy < rh else 0
+                        cv.put(px, py, STONE[k])
+        if not lit:
+            for (ax, ay) in [(13, 52), (15, 53), (18, 52), (14, 50), (16, 51)]:
+                cv.put(ax, ay, CHAR[1])
+            return cv.img
+        for y in range(50, 55):
+            for x in range(10, 22):
+                if ((x - CX) / 5.5) ** 2 + ((y - 52) / 2.6) ** 2 <= 1.0 and rng.random() < 0.45:
+                    cv.put(x, y, FLAME[1 if rng.random() < 0.25 else 3 if rng.random() < 0.65 else 4])
+        for (tx, by, rows, hw, s) in [(12, 51, 14, 2.6, 31), (19, 51, 15, 2.8, 37), (15, 50, 21, 4.2, 41)]:
+            trng = random.Random(s)
+            for i in range(rows):
+                y = by - i
+                t = i / (rows - 1)
+                half = hw * (1 - t ** 1.5) + 0.4
+                lean = int(round(1.4 * t * t * (1 if tx >= CX else -1)))
+                for x in range(int(tx - half - 1), int(tx + half + 2)):
+                    d = abs(x - (tx + lean)) / max(half, 0.6)
+                    if d > 1.05:
+                        continue
+                    band = d + t * 0.52 + trng.uniform(-0.08, 0.08)
+                    k = 0 if band < 0.35 else 1 if band < 0.62 else 2 if band < 0.9 else 3 if band < 1.15 else 4
+                    cv.put(x, y, FLAME[k])
+        for (ex, ey) in [(13, 27), (17, 25), (15, 23), (18, 28)]:
+            cv.put(ex, ey, FLAME[2], 200)
+        glow(cv, CX, 43, 14)
+        return cv.img
+
+    def campfire_icon(base, overlay):
+        full = Image.new('RGBA', (T, 2 * T), (0, 0, 0, 0))
+        b = base.copy()
+        px = b.load()
+        for y in range(b.height):
+            for x in range(b.width):
+                r, g, bl, a = px[x, y]
+                if a and (r, g, bl) in NEUTRAL:
+                    k = NEUTRAL.index((r, g, bl))
+                    px[x, y] = WOOD_FIXED[min(4, k * 5 // 9)] + (a,)
+        full.alpha_composite(b)
+        full.alpha_composite(overlay)
+        return full.crop((0, 28, T, 60))
+
+    cb, cl, cu = campfire_base(), campfire_overlay(True), campfire_overlay(False)
+    paste(cb.crop((0, T, T, 2 * T)), 0, 1)
+    paste(cu.crop((0, T, T, 2 * T)), 1, 1)
+    paste(cl.crop((0, T, T, 2 * T)), 5, 1)
+    ctop = cb.crop((0, 0, T, T))
+    ctop.alpha_composite(cl.crop((0, 0, T, T)))
+    paste(ctop, 6, 1)
+    paste(campfire_icon(cb, cl), 7, 1)
+
+    # ---- BELT LANTERN (32 x 32 at 0,2: NEUTRAL metal housing + warm glass core) ----
+    def belt_lantern():
+        cv = Canvas(T, T, NEUTRAL)
+        # Belt hook / ring at top
+        for x in range(13, 19):
+            cv.step(x, 4, 6 if x < 16 else 3)
+        cv.step(12, 5, 5); cv.step(19, 5, 2)
+        cv.step(12, 6, 4); cv.step(19, 6, 1)
+        # Cap / chimney
+        for x in range(13, 19):
+            cv.step(x, 7, 7 if x < 16 else 4)
+        for x in range(11, 21):
+            cv.step(x, 8, 6 if x < 15 else 4 if x < 18 else 2)
+            cv.step(x, 9, 5 if x < 15 else 3 if x < 18 else 1)
+        for x in range(9, 23):
+            cv.step(x, 10, 7 if x < 14 else 5 if x < 19 else 2)
+            cv.step(x, 11, 4 if x < 16 else 1)
+        # Glass chamber + inner flame (fixed warm colours)
+        for y in range(12, 24):
+            for x in range(11, 21):
+                dx = abs(x - 15.5) / 4.5
+                dy = abs(y - 18.0) / 5.5
+                d = (dx * dx + dy * dy) ** 0.5
+                k = 0 if d < 0.35 else 1 if d < 0.65 else 2 if d < 0.92 else 3
+                cv.put(x, y, FLAME[k])
+        # Metal side struts & vertical guard bar
+        for y in range(12, 24):
+            cv.step(10, y, 6); cv.step(11, y, 3)
+            cv.step(20, y, 3); cv.step(21, y, 1)
+            cv.step(15, y, 5); cv.step(16, y, 2)
+        # Base plate / oil reservoir
+        for x in range(9, 23):
+            cv.step(x, 24, 6 if x < 15 else 4 if x < 19 else 2)
+            cv.step(x, 25, 4 if x < 15 else 2 if x < 19 else 0)
+        for x in range(11, 21):
+            cv.step(x, 26, 5 if x < 16 else 2)
+            cv.step(x, 27, 2 if x < 16 else 0)
+        glow(cv, 15.5, 18.0, 12)
+        return cv.img
+
+    paste(belt_lantern(), 0, 2)
     sheet.save(out)
     print('wrote', out, sheet.size)
 

@@ -21,7 +21,7 @@
 -- ==========================================
 -- Same offsets as the DLL's struct Block. Change one side, change the
 -- other, and raise LAYOUT in both.
-local LAYOUT = 12
+local LAYOUT = 17
 local OFF = {
     magic = 0, layout = 8, enabled = 12, install = 16, hooked = 20, install_failed = 24,
     change = 28, change_done = 32, map_ready = 36,
@@ -50,17 +50,20 @@ local OFF = {
     force_phase = 2544, force_moon = 2548, force_cover = 2552, torch_radius = 2556, torch_rgb = 2560,
     light_count = 2564, light_serial = 2568, lights_in_view = 2572, lit_cells_last = 2576, fields_made = 2580,
     light_us_total = 2584, light_us_max = 2592, tt_block = 2600, lights = 4648,
-    -- layout 6 (layout 12: everything from here moved 49152 bytes, the light list now 4096 long)
-    season_swing = 70184, sunrise_at = 70188, sunset_at = 70192,
+    -- layout 6 (layout 13: everything from here moved 65536 bytes, the light list now 8192 long)
+    season_swing = 135720, sunrise_at = 135724, sunset_at = 135728,
     -- layout 7
-    magma_mask = 70200, magma_radius = 70204, magma_rgb = 70208, fire_radius = 70212, fire_rgb = 70216,
-    magma_cells_last = 70220, glow_cells_last = 70224,
-    -- layout 8
-    glow_radius = 70228,
-    -- layout 10
-    glow_gain = 70232,
+    magma_mask = 135736, magma_radius = 135740, magma_rgb = 135744, fire_radius = 135748, fire_rgb = 135752,
+    magma_cells_last = 135756, glow_cells_last = 135760,
+    -- layout 17
+    held_torch_radius = 135764, held_torch_rgb = 135768,
+    lantern_radius = 135772, lantern_rgb = 135776,
+    campfire_radius = 135780, campfire_rgb = 135784,
+    mat_radius = 135788,   -- uint32[18]: 0..9 plant_*, 10..17 metal_*
+    mat_gain = 135860,     -- uint32[18]
 }
-local MAX_LIGHTS = 4096   -- the DLL's light list (MAX_LIGHTS), 16 bytes a light: x, y, z, kind
+local MAT_KINDS = 18
+local MAX_LIGHTS = 8192   -- the DLL's light list (MAX_LIGHTS), 16 bytes a light: x, y, z, kind kind
 local CLASS_BYTES = 64
 local TT_TABLE = 2048
 
@@ -132,7 +135,7 @@ local function fill_tiletypes(base)
         local f, b = 0, 0
         if tt <= last and df.tiletype[tt] then
             local s = df.tiletype.attrs[tt].shape
-            if s == shape.EMPTY or s == shape.RAMP_TOP then f = 1 end
+            if s == shape.EMPTY or s == shape.RAMP_TOP or s == shape.TWIG then f = 1 end
             b = df.tiletype_shape.attrs[s].basic_shape == wall and 1 or 0
             -- (stage 6E) 2: a tree's or mushroom's own wall (trunk, cap): it
             -- shades a torch but a glowing plant's light passes through it
@@ -289,8 +292,22 @@ function send_settings(s)
     if s[12] then poke('uint32_t', base + OFF.fire_rgb, s[12]) end
     if s[13] then poke('uint32_t', base + OFF.magma_radius, s[13]) end
     if s[14] then poke('uint32_t', base + OFF.magma_rgb, s[14]) end
-    if s[15] then poke('uint32_t', base + OFF.glow_radius, s[15]) end
-    if s[16] then poke('uint32_t', base + OFF.glow_gain, s[16]) end
+    if s[15] then poke('uint32_t', base + OFF.held_torch_radius, s[15]) end
+    if s[16] then poke('uint32_t', base + OFF.held_torch_rgb, s[16]) end
+    if s[17] then poke('uint32_t', base + OFF.lantern_radius, s[17]) end
+    if s[18] then poke('uint32_t', base + OFF.lantern_rgb, s[18]) end
+    if s[19] then poke('uint32_t', base + OFF.campfire_radius, s[19]) end
+    if s[20] then poke('uint32_t', base + OFF.campfire_rgb, s[20]) end
+    if type(s[21]) == 'table' then
+        for i = 1, MAT_KINDS do
+            if s[21][i] then poke('uint32_t', base + OFF.mat_radius + (i - 1) * 4, s[21][i]) end
+        end
+    end
+    if type(s[22]) == 'table' then
+        for i = 1, MAT_KINDS do
+            if s[22][i] then poke('uint32_t', base + OFF.mat_gain + (i - 1) * 4, s[22][i]) end
+        end
+    end
     return true
 end
 
@@ -304,34 +321,73 @@ end
 -- 4 pokes a light came to some 4000 a send in a wildfire, several times a
 -- second. A slot whose entry is false is sent as kind 0 (empty, skipped).
 local light_buf = nil
-function set_lights(list)
+local function ensure_light_buf()
+    if not light_buf then
+        light_buf = df.new('uint32_t', MAX_LIGHTS * 4)
+    end
+    return light_buf
+end
+
+function clear_lights()
     local base, why = block()
     if not base then return nil, why end
-    local n = math.min(#list, MAX_LIGHTS)
+    pcall(function()
+        local buf = ensure_light_buf()
+        for j = 0, MAX_LIGHTS * 4 - 1 do buf[j] = 0 end
+        dfhack.internal.memmove(base + OFF.lights, buf, MAX_LIGHTS * 16)
+    end)
+    poke('uint32_t', base + OFF.light_count, 0)
+    poke('uint32_t', base + OFF.light_serial, peek('uint32_t', base + OFF.light_serial) + 1)
+    return true
+end
+
+-- Updates only the changed slot ranges inside light_buf, then copies 1..total_top
+-- in one C memmove so 10-tick updates never iterate unchanged static slots in Lua.
+function patch_lights(ranges, total_top)
+    local base, why = block()
+    if not base then return nil, why end
+    local n = math.max(0, math.min(total_top or 0, MAX_LIGHTS))
     local ok = pcall(function()
-        light_buf = light_buf or df.new('uint32_t', MAX_LIGHTS * 4)
-        for i = 1, n do
-            local l, j = list[i], (i - 1) * 4
-            if l then
-                light_buf[j], light_buf[j + 1], light_buf[j + 2], light_buf[j + 3] = l[1], l[2], l[3], l[4] or 1
-            else
-                light_buf[j], light_buf[j + 1], light_buf[j + 2], light_buf[j + 3] = 0, 0, 0, 0
+        local buf = ensure_light_buf()
+        for _, rg in ipairs(ranges) do
+            local first = math.max(1, rg[1])
+            local last = math.min(MAX_LIGHTS, rg[2])
+            local slots = rg[3]
+            for s = first, last do
+                local l, j = slots[s], (s - 1) * 4
+                if l then
+                    buf[j], buf[j + 1], buf[j + 2], buf[j + 3] = l[1], l[2], l[3], l[4] or 1
+                else
+                    buf[j], buf[j + 1], buf[j + 2], buf[j + 3] = 0, 0, 0, 0
+                end
             end
         end
-        if n > 0 then dfhack.internal.memmove(base + OFF.lights, light_buf, n * 16) end
+        if n > 0 then dfhack.internal.memmove(base + OFF.lights, buf, n * 16) end
     end)
-    if not ok then   -- (the old way, a poke at a time)
-        for i = 1, n do
-            local l, at = list[i] or { 0, 0, 0, 0 }, base + OFF.lights + (i - 1) * 16
-            poke('int32_t', at, l[1])
-            poke('int32_t', at + 4, l[2])
-            poke('int32_t', at + 8, l[3])
-            poke('uint32_t', at + 12, l[4] or 1)
+    if not ok then
+        for _, rg in ipairs(ranges) do
+            local first = math.max(1, rg[1])
+            local last = math.min(MAX_LIGHTS, rg[2])
+            local slots = rg[3]
+            for s = first, last do
+                local l, at = slots[s] or { 0, 0, 0, 0 }, base + OFF.lights + (s - 1) * 16
+                poke('int32_t', at, l[1])
+                poke('int32_t', at + 4, l[2])
+                poke('int32_t', at + 8, l[3])
+                poke('uint32_t', at + 12, l[4] or 0)
+            end
         end
     end
     poke('uint32_t', base + OFF.light_count, n)
     poke('uint32_t', base + OFF.light_serial, peek('uint32_t', base + OFF.light_serial) + 1)
     return true
+end
+
+function set_lights(list)
+    local slots = {}
+    local n = math.min(#list, MAX_LIGHTS)
+    for i = 1, n do if list[i] then slots[i] = list[i] end end
+    return patch_lights({ { 1, n, slots } }, n)
 end
 
 -- what: 'time' (value 0 to 999, of the day from midnight), 'moon' (0 new
@@ -388,6 +444,12 @@ end
 -- STATUS, for the command
 -- ==========================================
 -- A table of everything the DLL reports, or nil and why.
+function daylight()
+    local base = block()
+    if not base then return 1000 end
+    return peek('uint32_t', base + OFF.daylight_milli)
+end
+
 function status()
     local base, why = block()
     if not base then return nil, why end
@@ -399,8 +461,14 @@ function status()
                          'cover_now', 'moon_milli', 'torch_radius', 'torch_rgb', 'light_count', 'lights_in_view',
                          'lit_cells_last', 'fields_made', 'season_swing', 'sunrise_at', 'sunset_at',
                          'magma_radius', 'magma_rgb', 'fire_radius', 'fire_rgb', 'magma_cells_last',
-                         'glow_cells_last', 'glow_radius', 'glow_gain' }) do
+                         'glow_cells_last', 'held_torch_radius', 'held_torch_rgb',
+                         'lantern_radius', 'lantern_rgb', 'campfire_radius', 'campfire_rgb' }) do
         s[k] = peek('uint32_t', base + OFF[k])
+    end
+    s.mat_radius, s.mat_gain = {}, {}
+    for i = 1, MAT_KINDS do
+        s.mat_radius[i] = peek('uint32_t', base + OFF.mat_radius + (i - 1) * 4)
+        s.mat_gain[i] = peek('uint32_t', base + OFF.mat_gain + (i - 1) * 4)
     end
     for _, k in ipairs({ 'force_phase', 'force_moon', 'force_cover' }) do
         s[k] = peek('int32_t', base + OFF[k])

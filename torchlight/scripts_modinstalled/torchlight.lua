@@ -83,11 +83,12 @@ local native = reqscript('internal/torchlight/native')
 local settings = reqscript('internal/torchlight/settings')
 local sky = reqscript('internal/torchlight/sky')
 local lights = reqscript('internal/torchlight/lights')
+local equip = reqscript('internal/torchlight/equip')
 
 local MOD_ID = 'torchlight'   -- must match [ID:...] in info.txt
 local HOOK = 'torchlight_switchboard'
 
-local BUILDING_CODES = { 'TORCHLIGHT_STAND' }
+local BUILDING_CODES = { 'TORCHLIGHT_STAND', 'TORCHLIGHT_CAMPFIRE' }
 
 -- ==========================================
 -- LOG
@@ -167,6 +168,28 @@ local function grant()
     for code in pairs(want) do
         table.insert(rec.errors, 'building not in the raws: ' .. code)
     end
+    -- Grant the belt lantern to the fort civ so any civ can forge it from one metal bar.
+    pcall(function()
+        local sub = nil
+        for _, def in ipairs(df.global.world.raws.itemdefs.pants) do
+            if def.id == 'ITEM_PANTS_TORCHLIGHT_LANTERN' then sub = def.subtype; break end
+        end
+        if not sub then return end
+        local function add_unique(vec, v)
+            for _, x in ipairs(vec) do if x == v then return false end end
+            vec:insert('#', v)
+            return true
+        end
+        local added = false
+        if civ.resources and civ.resources.pants_type then
+            if add_unique(civ.resources.pants_type, sub) then added = true end
+        end
+        if civ.entity_raw.equipment and civ.entity_raw.equipment.pants_id then
+            if add_unique(civ.entity_raw.equipment.pants_id, sub) then added = true end
+        end
+        if added then rec.added = rec.added + 1 end
+        table.insert(rec.buildings, { code = 'ITEM_PANTS_TORCHLIGHT_LANTERN', id = sub, added = added })
+    end)
     return rec
 end
 
@@ -208,7 +231,9 @@ local function start()
         -- the clouds over the fort, read now and once an in-game hour (sky.lua)
         pcall(sky.start, native.set_cover)
         -- the torch stands, listed now and every 10 ticks (lights.lua)
-        pcall(lights.start, native.set_lights)
+        pcall(lights.start, native.patch_lights)
+        -- darkness-driven PickupEquipment for belt lanterns and torches (equip.lua)
+        pcall(equip.start)
     end
 end
 
@@ -217,6 +242,7 @@ local function stop()
     S.active = false
     S.grant = nil
     S.grant_runs = 0
+    pcall(equip.stop)
     pcall(sky.stop)
     pcall(lights.stop)
     pcall(native.stop)   -- (the DLL outlives the world: lighting off, the map marked gone)
@@ -261,17 +287,30 @@ if args[1] == 'on' or args[1] == 'off' then
     print('torchlight: lighting ' .. args[1] .. '.')
     return
 elseif args[1] == 'set' then
-    if args[2] then
+    local group_filter = nil
+    if args[2] and not args[3] then
+        for _, g in ipairs(settings.groups()) do
+            if g.key == args[2] then group_filter = g.key; break end
+        end
+    end
+    if args[2] and not group_filter then
         local v, why = settings.set(args[2], args[3])
         if not v then print('torchlight: not set: ' .. tostring(why)) return end
         native.send_settings({ settings.to_dll() })
+        pcall(lights.refresh)
+        if args[2] == 'auto_equip_lights' then pcall(equip.refresh) end
         log('INFO', 'SETTINGS', string.format('%s set to %s.', args[2], tostring(v)))
         print(string.format('torchlight: %s = %s (saved for every world).', args[2], tostring(v)))
         return
     end
-    print('torchlight settings (torchlight set <name> <value>):')
-    for _, e in ipairs(settings.list()) do
-        print(string.format('  %-12s %-6s %s to %s: %s', e.name, tostring(e.value), tostring(e.lo), tostring(e.hi), e.about))
+    print('torchlight settings (torchlight set <name> <value>, or torchlight set sky|flames|plants|metals):')
+    for _, g in ipairs(settings.groups()) do
+        if not group_filter or g.key == group_filter then
+            print(string.format('  -- %s (%s) --', g.title, g.key))
+            for _, e in ipairs(settings.list(g.key)) do
+                print(string.format('    %-24s %-6s %s to %s: %s', e.name, tostring(e.value), tostring(e.lo), tostring(e.hi), e.about))
+            end
+        end
     end
     return
 elseif args[1] == 'time' then
@@ -366,21 +405,41 @@ print(string.format('  %d px tiles; plan %.1f us a frame (%.1f at most); draw %.
     st.tile_px_last, st.plans > 0 and st.plan_us_total / st.plans or 0, st.plan_us_max,
     st.frames_lit > 0 and st.draw_us_total / st.frames_lit or 0, st.draw_us_max))
 local lcount, lsource = lights.last()
-print(string.format('  lights: %d listed (stands from %s), %d in view, %d cells lit; torch radius %d, colour 0x%06X; fields made %d;'
+print(string.format('  lights: %d active (%d slots, stands from %s), %d in view, %d cells lit; torch radius %d, colour 0x%06X; fields made %d;'
     .. ' light %.1f us a frame (%.1f at most).',
-    st.light_count, tostring(lsource), st.lights_in_view, st.lit_cells_last, st.torch_radius, st.torch_rgb,
+    lcount or 0, st.light_count, tostring(lsource), st.lights_in_view, st.lit_cells_last, st.torch_radius, st.torch_rgb,
     st.fields_made, st.plans > 0 and st.light_us_total / st.plans or 0, st.light_us_max))
 local fcount, ccount = lights.fires()
-print(string.format('  fires: %d burning, %d campfires; radius %d, colour 0x%06X. magma: %d cells in view,'
+print(string.format('  fires: %d burning (r%d 0x%06X), %d campfires (r%d 0x%06X). magma: %d cells in view,'
     .. ' its glow reaching %d; radius %d, colour 0x%06X.',
-    fcount, ccount, st.fire_radius, st.fire_rgb, st.magma_cells_last, st.glow_cells_last,
-    st.magma_radius, st.magma_rgb))
+    fcount, st.fire_radius, st.fire_rgb, ccount, st.campfire_radius, st.campfire_rgb,
+    st.magma_cells_last, st.glow_cells_last, st.magma_radius, st.magma_rgb))
 local scans, sends, ms_avg, ms_max = lights.cost()
 print(string.format('  light list (Lua): %d scans, %d sent; %.2f ms a scan (%.2f at most).',
     scans, sends, ms_avg, ms_max))
 local gfound, gsent, gids = lights.glows()
-print(string.format('  glowing plants: %d tiles found, %d glowing (at most 3072); radius %d, strength %d; raws: %s.',
-    gfound, gsent, st.glow_radius, st.glow_gain, gids ~= '' and gids or 'none'))
+local pc = lights.plant_counts()
+local plabels = { 'tree', 'shrub', 'sapling', 'workshop', 'furniture', 'wall', 'floor', 'item', 'container', 'carried' }
+local pparts = {}
+for i = 1, 10 do
+    pparts[i] = string.format('%s %d(r%d s%d)', plabels[i], pc[i], st.mat_radius[i], st.mat_gain[i])
+end
+print(string.format('  glowing plants (%d wild found, raws: %s): %s.',
+    gfound, gids ~= '' and gids or 'none', table.concat(pparts, ', ')))
+local mc, vfound, mids = lights.metal_counts()
+local mlabels = { 'vein', 'workshop', 'furniture', 'wall', 'floor', 'item', 'container', 'carried' }
+local mparts = {}
+for i = 1, 8 do
+    mparts[i] = string.format('%s %d(r%d s%d)', mlabels[i], mc[i], st.mat_radius[10 + i], st.mat_gain[10 + i])
+end
+print(string.format('  glowing metals (%d veins found, raws: %s): %s.',
+    vfound, mids ~= '' and mids or 'none', table.concat(mparts, ', ')))
+local plnt, ptor = lights.personal()
+local ewants, equeued, eup = equip.stats()
+print(string.format('  personal lights: %d belt lanterns (r%d 0x%06X), %d held torches (r%d 0x%06X);'
+    .. ' auto-equip mode %d (%d dark-flagged, %d queued, %d upgraded).',
+    plnt, st.lantern_radius, st.lantern_rgb, ptor, st.held_torch_radius, st.held_torch_rgb,
+    settings.get().auto_equip_lights or 0, ewants, equeued, eup))
 if st.force_phase >= 0 or st.force_moon >= 0 or st.force_cover >= 0 then
     print(string.format('  FORCED: time %s, moon %s, clouds %s.',
         st.force_phase >= 0 and string.format('%.1f h', st.force_phase * 24 / 1000) or 'free',

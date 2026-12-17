@@ -7,8 +7,11 @@ images/torchlight.png, 32x32 cells (drawn by make_torchlight_sheet.py):
   2,0-1 stand base, 3,0-1 stand overlay lit, 4,0-1 stand overlay unlit
   5,0 stand icon
   6,0 stand top lit, 7,0 stand top unlit (base layer y 0, whole)
+  0,1 campfire base, 1,1 campfire overlay unlit, 5,1 campfire overlay lit
+  6,1 campfire top lit (base layer y 0), 7,1 campfire icon
+  0,2 belt lantern (NEUTRAL metal frame + warm glass core)
 
 [TILE_PAGE:TORCHLIGHT]
-	[FILE:images/torchlight.png]
-	[TILE_DIM:32:32]
-	[PAGE_DIM_PIXELS:256:64]
+  [FILE:images/torchlight.png]
+  [TILE_DIM:32:32]
+  [PAGE_DIM_PIXELS:256:96]
