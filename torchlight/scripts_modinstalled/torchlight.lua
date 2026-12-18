@@ -431,13 +431,31 @@ elseif args[1] == 'worn' then
         else
             print(string.format('torchlight: no creature %s has worn lantern layers; nothing moved. The worn lanterns line in `torchlight` lists those that do.', id))
         end
+    elseif args[2] == 'torch' then
+        -- torchlight worn torch <CREATURE> <HAND> <x> <y> [<size>]: place the
+        -- held torch in one hand of one creature live (this session only). HAND
+        -- is the body part token the held torches status line shows (RH, LH).
+        local tsize = args[7] and tonumber(args[7]) or nil
+        if args[3] and args[4] and tonumber(args[5]) and tonumber(args[6]) and (args[7] == nil or tsize) then
+            local x, y = tonumber(args[5]), tonumber(args[6])
+            local id, hand, n = worn.set_torch_offset(args[3], args[4], x, y, tsize)
+            local which = (tsize and tsize > 0) and string.format(' (bodies of size %d and up)', tsize) or ''
+            if n > 0 then
+                print(string.format('torchlight: torch in %s %s%s at %d,%d.', id, hand, which, x, y))
+            else
+                print(string.format('torchlight: %s has no torch layers for %s; nothing moved. The held torches line in `torchlight` lists them.', id, hand))
+            end
+        else
+            print('torchlight: usage: torchlight worn torch <CREATURE> <HAND> <x> <y> [<size>]')
+        end
     elseif args[2] == 'who' then
-        -- torchlight worn who: every lantern wearer, its body size and band.
+        -- torchlight worn who: every lantern wearer and torch carrier, its body
+        -- size and band (and for a torch, the hand DF put it in).
         local lines = worn.who()
-        if #lines == 0 then print('torchlight: nobody here is wearing a lantern.') end
+        if #lines == 0 then print('torchlight: nobody here is wearing a lantern or carrying a torch.') end
         for _, l in ipairs(lines) do print('  ' .. l) end
     else
-        print('torchlight: usage: torchlight worn offset <CREATURE> <x> <y> [<size>], or torchlight worn who')
+        print('torchlight: usage: torchlight worn offset <CREATURE> <x> <y> [<size>], torchlight worn torch <CREATURE> <HAND> <x> <y> [<size>], or torchlight worn who')
     end
     return
 elseif args[1] == 'cell' then
@@ -542,6 +560,9 @@ print(string.format('  coloured lanterns: %d colours (%d with a dye in this worl
 local wl, wc, ws, wms, wplaced = worn.stats()
 print(string.format('  worn lanterns: %d layers on %d creatures (%d sets), built in %.1f ms; %s.',
     wl, wc, ws, wms, #wplaced > 0 and table.concat(wplaced, ', ') or 'none'))
+local tl, tc, tplaced = worn.torch_stats()
+print(string.format('  held torches: %d layers on %d creatures; %s.',
+    tl, tc, #tplaced > 0 and table.concat(tplaced, '; ') or 'none'))
 local plnt, ptor = lights.personal()
 local ewants, equeued, eup = equip.stats()
 print(string.format('  personal lights: %d lanterns (r%d 0x%06X), %d held torches (r%d 0x%06X);'

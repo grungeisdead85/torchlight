@@ -433,7 +433,11 @@ local function rebuild_lit_units(do_lantern, do_htorch, do_metal, do_plant)
                         if not has_lantern then lkind = lantern_kind(it, KIND_LANTERN) end
                         has_lantern = true
                     elseif do_htorch and torch_sub and it_t == t_shield and it:getSubtype() == torch_sub then
-                        has_torch = true
+                        -- lit only in a grasping part; strapped to the back it is out
+                        -- (equip.lua, THE SWAP)
+                        local parts = u.body.body_plan.body_parts
+                        local bp = inv.body_part_id
+                        if bp >= 0 and bp < #parts and parts[bp].flags.GRASP then has_torch = true end
                     end
                 end
                 local mt, mi = it:getMaterial(), it:getMaterialIndex()

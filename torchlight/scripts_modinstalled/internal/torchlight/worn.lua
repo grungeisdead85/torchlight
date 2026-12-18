@@ -1,11 +1,13 @@
 --@ module = true
 -- internal/torchlight/worn.lua
 -- ==========================================
--- TORCHLIGHT: WORN LANTERNS ON CREATURE SPRITES
+-- TORCHLIGHT: WORN LANTERNS AND HELD TORCHES ON CREATURE SPRITES
 -- ==========================================
 -- A unit wearing a lantern shows it on its right hip, with glass in the
 -- lantern's colour, on every creature with layered graphics that can wear
--- pants (dwarves, humans, elves, kobolds, goblins, modded races).
+-- pants (dwarves, humans, elves, kobolds, goblins, modded races). A unit
+-- carrying a torch shows it lit in the hand that holds it (HELD TORCHES,
+-- below), on every creature whose graphics draw shields.
 --
 -- WHY AT RUNTIME: DF keeps one CREATURE_GRAPHICS per creature (the last
 -- mod's wins whole), so a raw file could only add a layer by replacing a
@@ -66,6 +68,32 @@
 -- descriptor colour, all in one texture in the reserved range. If the
 -- game ever reassigns a texpos, the poll notices and repoints the layers.
 --
+-- HELD TORCHES (2026-12-18): the torch is a SHIELD item
+-- (ITEM_SHIELD_TORCHLIGHT_TORCH), and no graphics have a layer for its
+-- subtype, so a carried torch drew nothing. Read from the goblin's adult set
+-- (torchlight-layer-probe): shields are drawn per hand, each hand's layers
+-- requiring SHIELD of one vanilla subtype with that hand's check_bp ({8,8}
+-- the RH tokens, early in the set, group 1, drawn behind the body; {9,9} the
+-- LH tokens, last group, drawn in front). So for each hand that has shield
+-- layers, a torch layer requiring the torch subtype goes in that hand's
+-- layer group, right after its last shield layer, its item condition copied
+-- from that shield layer. The hand is named by the body part check_bp points
+-- at (caste 0's body part token, e.g. RH, LH), so modded bodies name their
+-- own. Body size bands as for lanterns (BODY SIZES), largest first within
+-- the group; the torch's own layers never match a shield, so first match in
+-- the group is still the right one. Sprites in fixed colours: a lit torch
+-- in a hand, an unlit one slung on the back.
+-- On the back (2026-12-18): DF straps a fetched torch to the upper body,
+-- where no shield layer is drawn, and equip.lua keeps it there in the light
+-- (THE SWAP: hand in the dark, back in the light; only a torch in a hand
+-- gives light). So the torch also gets layers for the creature's UPPERBODY
+-- part (caste 0's part with that flag), conditions copied from the back
+-- hand's shield layers (the hand drawn first, behind the body) and placed
+-- right after them, so the slung torch sits behind the body and never
+-- covers anything held. They sit in no group (a group of their own with
+-- size bands): the back hand's group starts with its shields, and DF draws
+-- only a group's first match. Hand name UB (the part's token) for offsets.
+--
 -- PLACEMENT FOR OTHER MODS: OFFSETS below holds per-creature pixel
 -- offsets ('ID' for the regular body, 'ID@<size>' for a band, BODY SIZES). Another mod can set its own without touching anyone's
 -- graphics, from its own script before or after Torchlight starts:
@@ -75,10 +103,15 @@
 --   reqscript('internal/torchlight/worn').rebuild()   -- if Torchlight is already up
 -- `torchlight worn offset <CREATURE> <x> <y> [<size>]` tries one live (this
 -- session only); the worn lanterns status line lists each creature's bands.
+-- Torches the same way, by hand: TORCH_OFFSETS keys 'ID:HAND', 'ID:HAND@<size>'
+-- and 'DEFAULT:HAND' (also read from _G.torchlight_torch_offsets), tried
+-- live with `torchlight worn torch <CREATURE> <HAND> <x> <y> [<size>]`.
 -- ==========================================
 
 local TOKEN = 'TORCHLIGHT_WORN_LANTERN'     -- layer token prefix (+ _<colour index> or _PLAIN)
 local LANTERN_PREFIX = 'ITEM_PANTS_TORCHLIGHT_LANTERN'
+local TORCH_TOKEN = 'TORCHLIGHT_HELD_TORCH'  -- layer token prefix (+ _<hand>)
+local TORCH_ID = 'ITEM_SHIELD_TORCHLIGHT_TORCH'
 local POLL_TICKS = 300                      -- between checks for new colours or a moved texpos
 
 -- Pixel offset of the art below, by creature id: 'ID' places the regular
@@ -94,6 +127,15 @@ local OFFSETS = {
     ['OGRE@450000'] = { x = -9, y = -5 },                  -- large body (playing_goblins)
     BLIND_CAVE_OGRE = { x = -9, y = -6 },                  -- regular body
     ['BLIND_CAVE_OGRE@550000'] = { x = -9, y = -7 },       -- large body (playing_goblins), the biggest
+}
+
+-- Pixel offset of the torch art below, by 'ID:HAND' or 'ID:HAND@<size>',
+-- then 'DEFAULT:HAND', then 0,0. The art is drawn at the left hand as
+-- measured on vanilla's dwarf body (x 21..26, y 19..25).
+local TORCH_OFFSETS = {
+    ['DEFAULT:LH'] = { x = 0, y = 0 },
+    ['DEFAULT:RH'] = { x = -16, y = 0 },        -- UNMEASURED: the left hand mirrored
+    ['DEFAULT:UB'] = { x = 0, y = 0 },          -- slung on the back (BACK_ART's own place)
 }
 
 _G.torchlight_worn = _G.torchlight_worn or {}
@@ -139,6 +181,43 @@ local PLAIN_GLASS = glass_for({ 255, 204, 122 })
 
 -- (texture pixels are packed abgr, as measured in RM's tint work)
 local function abgr(c) return (255 << 24) | (c[3] << 16) | (c[2] << 8) | c[1] end
+
+-- The held torch: flame (W core, y body, o edge), p pitch wrap, s/d the
+-- shaft's light and dark side. Its foot sits in the left hand.
+local TORCH_ART = {
+    '..y..',
+    '.yWy.',
+    '.yWy.',
+    'oyWyo',
+    '.oyo.',
+    '.ppp.',
+    '..sd.',
+    '..sd.',
+    '..sd.',
+    '..sd.',
+    '..sd.',
+    '..sd.',
+}
+local TORCH_X, TORCH_Y = 21, 11
+-- The slung torch, unlit: pitch head (p) over the right shoulder, the
+-- shaft (s/d) running down behind the back.
+local BACK_ART = {
+    'pp.........',
+    'ppp........',
+    '.pps.......',
+    '...sd......',
+    '....sd.....',
+    '.....sd....',
+    '......sd...',
+    '.......sd..',
+    '........sd.',
+    '.........sd',
+}
+local BACK_X, BACK_Y = 8, 9
+local TORCH_PAL = {
+    W = { 255, 250, 220 }, y = { 255, 206, 84 }, o = { 236, 118, 34 },
+    p = { 58, 40, 30 }, s = { 140, 96, 56 }, d = { 98, 66, 38 },
+}
 
 -- ==========================================
 -- WHICH LANTERNS GO ON WHICH LAYER
@@ -215,6 +294,27 @@ local function make_sprites(groups)
     end
 end
 
+-- The torch's two sprites (lit in hand, unlit on the back) in one texture,
+-- made once a session and kept (they never change).
+local function make_torch_sprites()
+    if S.torch_handle and S.torch_back_handle then return end
+    local w = 64
+    local px = {}
+    for i = 1, w * 32 do px[i] = 0 end
+    local function paint(art, ox, oy, cell)
+        for row, line in ipairs(art) do
+            for col = 1, #line do
+                local c = TORCH_PAL[line:sub(col, col)]
+                if c then px[(oy + row - 1) * w + cell * 32 + (ox + col - 1) + 1] = abgr(c) end
+            end
+        end
+    end
+    paint(TORCH_ART, TORCH_X, TORCH_Y, 0)
+    paint(BACK_ART, BACK_X, BACK_Y, 1)
+    local handles = dfhack.textures.createTileset(px, w, 32, 32, 32, true)
+    S.torch_handle, S.torch_back_handle = handles[1], handles[2]
+end
+
 -- ==========================================
 -- LAYERS
 -- ==========================================
@@ -257,24 +357,29 @@ local function own_group(set)
     return g + 1
 end
 
--- Takes out every layer this file added to a set (from a previous load
--- in this session, or a rebuild).
+-- Takes out every layer this file added to a set, lanterns and torches
+-- (from a previous load in this session, or a rebuild).
 local function strip(set)
     local layers = set.graphics_layer
     for i = #layers - 1, 0, -1 do
         local L = layers[i]
-        if L.token:sub(1, #TOKEN) == TOKEN then
+        if L.token:sub(1, #TOKEN) == TOKEN or L.token:sub(1, #TORCH_TOKEN) == TORCH_TOKEN then
             layers:erase(i)
             L:delete()
         end
     end
 end
 
-local function new_layer(tmpl, group, off, layer_group)
+-- One layer drawing handle's sprite at off, in layer_group, for units
+-- carrying item_type of one of subtypes; the item condition's caste and
+-- body part checks and the layer's other conditions copied from tmpl.
+-- check_bp, if given, replaces the template's body part check (the torch
+-- slung on the upper body, HELD TORCHES).
+local function new_layer(tmpl, token, handle, item_type, subtypes, off, layer_group, check_bp)
     local L = df.creature_graphics_layerst:new()
-    L.token = TOKEN .. '_' .. group.key
+    L.token = token
     for a = 0, 2 do for b = 0, 1 do L.texpos[a][b] = 0 end end
-    L.texpos[0][0] = dfhack.textures.getTexposByHandle(group.handle)
+    L.texpos[0][0] = dfhack.textures.getTexposByHandle(handle)
     L.pcg_layering = tmpl.pcg_layering
     L.layer_group = layer_group
     L.haul_min_count = tmpl.haul_min_count
@@ -287,15 +392,73 @@ local function new_layer(tmpl, group, off, layer_group)
     local t = tmpl.required_item[0]
     local ri = df.cgl_itemst:new()
     for _, v in ipairs(t.check_caste) do ri.check_caste:insert('#', v) end
-    for _, v in ipairs(t.check_bp) do ri.check_bp:insert('#', v) end
-    ri.item_type = df.item_type.PANTS
-    for _, st in ipairs(group.subtypes) do ri.item_subtype:insert('#', st) end
+    if check_bp then
+        for _, v in ipairs(check_bp) do ri.check_bp:insert('#', v) end
+    else
+        for _, v in ipairs(t.check_bp) do ri.check_bp:insert('#', v) end
+    end
+    ri.item_type = item_type
+    for _, st in ipairs(subtypes) do ri.item_subtype:insert('#', st) end
     ri.flags.whole = 0
     ri.min_qual, ri.max_qual = t.min_qual, t.max_qual
     ri.min_dam_level, ri.max_dam_level = t.min_dam_level, t.max_dam_level
     ri.procedural_item_graphics = t.procedural_item_graphics
     L.required_item:insert('#', ri)
     return L
+end
+
+-- ---- held torches (HELD TORCHES) ----
+-- The hand a body part index names on this creature (caste 0's token).
+local function hand_name(cr, bp)
+    local parts = cr.caste[0].body_info.body_parts
+    return (bp >= 0 and bp < #parts) and parts[bp].token or ('BP' .. bp)
+end
+
+-- The creature's UPPERBODY part (caste 0): index and token, or nil.
+local function upper_body(cr)
+    for i, bp in ipairs(cr.caste[0].body_info.body_parts) do
+        if bp.flags.UPPERBODY then return i, bp.token end
+    end
+end
+
+local function torch_offset(creature_id, hand, size_min)
+    local mod = _G.torchlight_torch_offsets
+    local keys = { creature_id .. ':' .. hand, 'DEFAULT:' .. hand }
+    if size_min > 0 then table.insert(keys, 1, creature_id .. ':' .. hand .. '@' .. size_min) end
+    for _, k in ipairs(keys) do
+        local o = (S.live_torch and S.live_torch[k]) or (mod and mod[k]) or TORCH_OFFSETS[k]
+        if o then return o end
+    end
+    return { x = 0, y = 0 }
+end
+
+-- The set's hands that draw shields: { bp, group, last (index of the
+-- hand's last SHIELD layer), bands = { { min, tmpl }, ... } largest first }.
+local function shield_hands(set)
+    local by = {}
+    for i, L in ipairs(set.graphics_layer) do
+        local ri = #L.required_item > 0 and L.required_item[0]
+        if ri and ri.item_type == df.item_type.SHIELD and #ri.check_bp > 0 then
+            local bp = ri.check_bp[0]
+            local h = by[bp]
+            if not h then
+                h = { bp = bp, group = L.layer_group, sizes = {} }
+                by[bp] = h
+            end
+            h.last = i
+            h.sizes[L.body_size_min] = L
+        end
+    end
+    local hands = {}
+    for _, h in pairs(by) do
+        h.bands = {}
+        for min, L in pairs(h.sizes) do h.bands[#h.bands + 1] = { min = min, tmpl = L } end
+        table.sort(h.bands, function(a, b) return a.min > b.min end)
+        hands[#hands + 1] = h
+    end
+    -- latest first, so inserting after one hand's layers leaves the other's index right
+    table.sort(hands, function(a, b) return a.last > b.last end)
+    return hands
 end
 
 local function refresh_units()
@@ -309,6 +472,13 @@ function rebuild()
     local t0 = os.clock()
     local groups = colour_groups()
     make_sprites(groups)
+    local torch_sub
+    for _, d in ipairs(df.global.world.raws.itemdefs.shields) do
+        if d.id == TORCH_ID then torch_sub = d.subtype end
+    end
+    if torch_sub then make_torch_sprites() end
+    S.torch_creatures, S.torch_layers, S.torch_placed = 0, 0, {}
+    S.torch_by = {}     -- creature id -> { 'HAND@size' -> offset } (who() reads it)
     S.creatures, S.sets, S.layers = 0, 0, 0
     S.placed = {}
     S.bands_by = {}     -- creature id -> { band size -> offset } (who() reads it)
@@ -318,10 +488,49 @@ function rebuild()
         if gr and #gr.graphics_layer_set > 0 then
             local placed = {}      -- band size -> offset used, for the status line
             local touched = false
+            local torch_placed = {}   -- hand -> { size -> offset }, for the status line
             for _, set in ipairs(gr.graphics_layer_set) do
                 strip(set)
                 if set.role == df.creature_graphics_role.DEFAULT and set.prof == df.profession.NONE
                     and not set.flags.portrait then
+                    -- held torches first (they go mid-set, beside each hand's shields)
+                    if torch_sub then
+                        local hands = shield_hands(set)
+                        -- the slung torch: after the back hand's layers (the hand drawn first)
+                        local back
+                        for _, h in ipairs(hands) do
+                            if not back or h.last < back.last then back = h end
+                        end
+                        for _, h in ipairs(hands) do
+                            local hand = hand_name(cr, h.bp)
+                            torch_placed[hand] = torch_placed[hand] or {}
+                            for k, b in ipairs(h.bands) do
+                                local off = torch_offset(cr.creature_id, hand, b.min)
+                                torch_placed[hand][b.min] = off
+                                -- band k goes k places after the hand's last shield: largest first
+                                set.graphics_layer:insert(h.last + k, new_layer(b.tmpl, TORCH_TOKEN .. '_' .. hand,
+                                    S.torch_handle, df.item_type.SHIELD, { torch_sub }, off, h.group))
+                                S.torch_layers = S.torch_layers + 1
+                            end
+                        end
+                        -- The slung torch, after the back hand's shield and torch layers.
+                        -- Hands went in latest first, so back.last (the earliest) has not
+                        -- moved; inserting here shifts only layers already placed.
+                        local ub, ub_name = upper_body(cr)
+                        if back and ub then
+                            local at = back.last + #back.bands
+                            local ub_group = #back.bands > 1 and own_group(set) or -1
+                            torch_placed[ub_name] = torch_placed[ub_name] or {}
+                            for k, b in ipairs(back.bands) do
+                                local off = torch_offset(cr.creature_id, ub_name, b.min)
+                                torch_placed[ub_name][b.min] = off
+                                set.graphics_layer:insert(at + k, new_layer(b.tmpl, TORCH_TOKEN .. '_' .. ub_name,
+                                    S.torch_back_handle, df.item_type.SHIELD, { torch_sub }, off, ub_group, { ub, ub }))
+                                S.torch_layers = S.torch_layers + 1
+                            end
+                        end
+                    end
+                    -- then the lanterns, appended last (WHAT WAS MEASURED)
                     local bands = pants_bands(set)
                     if #bands > 0 then
                         -- one band: no group (as measured); more: a group of their own
@@ -331,7 +540,8 @@ function rebuild()
                             placed[b.min] = off
                             for _, g in ipairs(groups) do
                                 if #g.subtypes > 0 then
-                                    set.graphics_layer:insert('#', new_layer(b.tmpl, g, off, lg))
+                                    set.graphics_layer:insert('#', new_layer(b.tmpl, TOKEN .. '_' .. g.key,
+                                        g.handle, df.item_type.PANTS, g.subtypes, off, lg))
                                     S.layers = S.layers + 1
                                 end
                             end
@@ -359,6 +569,30 @@ function rebuild()
                 table.insert(S.placed, text)
                 S.bands_by[cr.creature_id] = placed
             end
+            if next(torch_placed) then
+                -- 'GOBLIN LH 0,0, RH -16,0' (+ ' (450000+ x,y)' per larger band)
+                S.torch_creatures = S.torch_creatures + 1
+                S.torch_by[cr.creature_id] = torch_placed
+                local hands = {}
+                for hand in pairs(torch_placed) do hands[#hands + 1] = hand end
+                table.sort(hands)
+                local parts = {}
+                for _, hand in ipairs(hands) do
+                    local sizes = {}
+                    for min in pairs(torch_placed[hand]) do sizes[#sizes + 1] = min end
+                    table.sort(sizes)
+                    local bits = {}
+                    for _, min in ipairs(sizes) do
+                        local o = torch_placed[hand][min]
+                        bits[#bits + 1] = min > 0 and string.format('%d+ %d,%d', min, o.x, o.y)
+                            or string.format('%d,%d', o.x, o.y)
+                    end
+                    local t = hand .. ' ' .. bits[1]
+                    if #bits > 1 then t = t .. ' (' .. table.concat(bits, ', ', 2) .. ')' end
+                    parts[#parts + 1] = t
+                end
+                table.insert(S.torch_placed, cr.creature_id .. ' ' .. table.concat(parts, ', '))
+            end
         end
     end
     S.gen = _G.torchlight_tint and _G.torchlight_tint.gen
@@ -366,13 +600,24 @@ function rebuild()
     refresh_units()
     log('INFO', string.format('%d layers on %d creatures (%d sets), %d colours; %.1f ms. %s',
         S.layers, S.creatures, S.sets, #groups, S.ms, table.concat(S.placed, ', ')))
+    log('INFO', string.format('torches: %d layers on %d creatures%s. %s', S.torch_layers, S.torch_creatures,
+        torch_sub and '' or ' (no ' .. TORCH_ID .. ' in the raws)', table.concat(S.torch_placed, ', ')))
 end
 
 -- ==========================================
 -- POLL: new colours (tint rescan) or a texpos the game moved
 -- ==========================================
+-- Every handle this file draws with: the lantern colours and the torch.
+local function all_handles()
+    local hs = {}
+    for _, h in ipairs(S.handles or {}) do hs[#hs + 1] = h end
+    if S.torch_handle then hs[#hs + 1] = S.torch_handle end
+    if S.torch_back_handle then hs[#hs + 1] = S.torch_back_handle end
+    return hs
+end
+
 local function texpos_moved()
-    for _, h in ipairs(S.handles or {}) do
+    for _, h in ipairs(all_handles()) do
         if dfhack.textures.getTexposByHandle(h) ~= (S.texpos_seen and S.texpos_seen[h]) then return true end
     end
     return false
@@ -380,7 +625,7 @@ end
 
 local function note_texpos()
     S.texpos_seen = {}
-    for _, h in ipairs(S.handles or {}) do S.texpos_seen[h] = dfhack.textures.getTexposByHandle(h) end
+    for _, h in ipairs(all_handles()) do S.texpos_seen[h] = dfhack.textures.getTexposByHandle(h) end
 end
 
 local function poll()
@@ -430,6 +675,24 @@ function set_offset(creature_id, x, y, size)
     return creature_id, S.sets_by[creature_id] or 0
 end
 
+-- Live placement of one creature's torch in one hand (this session only,
+-- as set_offset). hand: the body part token the status line shows (RH, LH).
+-- Returns the id and hand used and how many torch layers that hand now has
+-- on the creature (0: none, nothing moved).
+function set_torch_offset(creature_id, hand, x, y, size)
+    creature_id, hand = creature_id:upper(), hand:upper()
+    local key = creature_id .. ':' .. hand
+    if size and size > 0 then key = key .. '@' .. size end
+    S.live_torch = S.live_torch or {}
+    S.live_torch[key] = { x = x, y = y }
+    rebuild()
+    note_texpos()
+    local placed = S.torch_by[creature_id] and S.torch_by[creature_id][hand]
+    local n = 0
+    if placed then for _ in pairs(placed) do n = n + 1 end end
+    return creature_id, hand, n
+end
+
 -- For `torchlight worn who`: one line per active unit wearing a lantern,
 -- with its body size and the band (BODY SIZES) its size reaches, largest
 -- first, as DF picks within the group. DF compares size_cur with
@@ -468,10 +731,42 @@ function who()
                 or string.format('band %s at %d,%d', band > 0 and (band .. '+') or 'regular', off.x, off.y))
         end
     end
+    -- torches: who carries one, in which body part (the hand DF put it in), and its band
+    local shields = df.global.world.raws.itemdefs.shields
+    for _, u in ipairs(df.global.world.units.active) do
+        for _, inv in ipairs(u.inventory) do
+            local it = inv.item
+            if it:getType() == df.item_type.SHIELD and shields[it:getSubtype()].id == TORCH_ID then
+                local cr = df.global.world.raws.creatures.all[u.race]
+                local hand = hand_name(cr, inv.body_part_id)
+                local placed = S.torch_by and S.torch_by[cr.creature_id] and S.torch_by[cr.creature_id][hand]
+                local size = u.body.size_info.size_cur
+                local band, off
+                if placed then
+                    local mins = {}
+                    for min in pairs(placed) do mins[#mins + 1] = min end
+                    table.sort(mins, function(a, b) return a > b end)
+                    for _, min in ipairs(mins) do
+                        if size >= min then band, off = min, placed[min]; break end
+                    end
+                end
+                lines[#lines + 1] = string.format('unit %d %s: torch in %s (%s), size_cur %d; %s',
+                    u.id, cr.creature_id, hand, df.inv_item_role_type[inv.mode] or tostring(inv.mode), size,
+                    not placed and 'no torch layers for that hand'
+                    or not band and 'below every band (no torch drawn)'
+                    or string.format('band %s at %d,%d', band > 0 and (band .. '+') or 'regular', off.x, off.y))
+            end
+        end
+    end
     return lines
 end
 
 -- For the status command: layers, creatures, sets, ms, placements.
 function stats()
     return S.layers or 0, S.creatures or 0, S.sets or 0, S.ms or 0, S.placed or {}
+end
+
+-- For the status command: torch layers, creatures, placements.
+function torch_stats()
+    return S.torch_layers or 0, S.torch_creatures or 0, S.torch_placed or {}
 end

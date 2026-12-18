@@ -57,6 +57,28 @@
 -- PLAYING_GOBLINS: training.lua locks cur_uniform to 1 to 3 on non-squad
 -- combat slaves; this file only acts on cur_uniform 0, so it never meets
 -- them in training.
+--
+-- THE SWAP (decided 2026-12-18): a torch is carried on the back in the
+-- light and in a hand in the dark; only a torch in a hand gives light
+-- (lights.lua). Measured on a goblin first: DF straps a fetched torch to
+-- the upper body (Strapped, UB); a torch moved to a free hand by script
+-- (body_part_id) stayed there; and when the unit mined, DF itself moved it
+-- to the other hand and held it as Weapon (Weapon, RH), the pick taking the
+-- first. So: in the dark a torch on a non-grasping part goes to a free
+-- grasping part (nothing there but worn clothing); in the light a torch in
+-- a hand goes to the UPPERBODY part. No free hand: it stays on the back,
+-- unlit. Clothing mode only (cur_uniform 0): on duty a soldier's torch is
+-- DF's (squad shield slot).
+-- Held as Strapped, not Weapon (2026-12-18): moved to RH as Weapon, the
+-- torch was put back on the upper body by DF again and again (the log
+-- showed the same units' torches moved to RH every minute or two, never
+-- back by us), lighting and going out. The first test, Strapped in LH,
+-- stayed. DF's own Weapon hold (while mining) is left alone.
+-- DF's own moves don't refresh the unit's sprite, so a torch DF moved
+-- still drew where it was: a unit whose torch changed body part since the
+-- last pass is refreshed here.
+-- One pass decides (SWAP_PASSES 1): a pass is 100 ticks, already two game
+-- hours at a 1:1 day length; three passes were a quarter of a day.
 -- ==========================================
 
 local settings = reqscript('internal/torchlight/settings')
@@ -66,6 +88,7 @@ local POLL_TICKS = 100       -- one pass every 100 ticks
 local RETRY_TICKS = 4800     -- an item a unit failed to fetch is passed over this long, for that unit
 local EMPTY_CD_TICKS = 600   -- a unit that found nothing to fetch waits this long before looking again
 local DARK_PASSES = 3        -- passes in a row in the dark before a unit asks for a light
+local SWAP_PASSES = 1        -- passes in a row in the dark (or light) before a torch moves (THE SWAP)
 local QUEUE_PER_PASS = 2     -- pickups queued across the fort in one pass, at most
 
 -- Inventory modes that count as carrying (Hauled is moving it, not using it)
@@ -331,6 +354,11 @@ local function hands_free(u)
         if t == df.item_type.SHIELD then return true end
         if t == df.item_type.WEAPON then
             local st = it.subtype
+            -- A pick never blocks: in play (2026-12-18) DF held a pick in one hand
+            -- and the torch in the other while mining, though the pick's
+            -- TWO_HANDED (47500) is far over a goblin's size_cur (about 7750), so
+            -- this check would call it two-handed and leave every miner unlit.
+            if st.skill_melee == df.job_skill.MINING then return false end
             return st.skill_ranged ~= df.job_skill.NONE or st.two_handed > size
         end
         return false
@@ -358,6 +386,55 @@ local function queue(u, it, claimed, tried, now)
     tried[it.id] = now + RETRY_TICKS
     S.queued = S.queued + 1
     log('INFO', string.format('unit %d: queued %s #%d', u.id, light_kind(it), it.id))
+end
+
+-- ==========================================
+-- THE SWAP (header: hand in the dark, back in the light)
+-- ==========================================
+-- A grasping part is free when nothing but worn clothing sits on it.
+local function part_free(u, bp)
+    for _, inv in ipairs(u.inventory) do
+        if inv.body_part_id == bp and inv.mode ~= df.inv_item_role_type.Worn then return false end
+    end
+    return true
+end
+
+local function swap_torch(u, dark)
+    local inv
+    for _, e in ipairs(u.inventory) do
+        if CARRIED[e.mode] and light_kind(e.item) == 'torch' then inv = e; break end
+    end
+    if not inv then S.swap[u.id] = nil; S.torch_bp[u.id] = nil; return end
+    local parts = u.body.body_plan.body_parts
+    local bp = inv.body_part_id
+    -- the torch moved since the last pass (DF moved it): redraw the unit
+    if S.torch_bp[u.id] and S.torch_bp[u.id] ~= bp then u.flags4.any_texture_must_be_refreshed = true end
+    S.torch_bp[u.id] = bp
+    local in_hand = bp >= 0 and bp < #parts and parts[bp].flags.GRASP
+    if dark == in_hand then S.swap[u.id] = nil; return end     -- already where it belongs
+    -- DF's own hold is left alone: a torch DF holds as Weapon (a miner, pick
+    -- in the other hand) went straight back to his hand each time we
+    -- strapped it, a pass apart (log, 2026-12-18). It stays out until DF
+    -- itself puts it away.
+    if inv.mode == df.inv_item_role_type.Weapon then S.swap[u.id] = nil; return end
+    local n = (S.swap[u.id] or 0) + 1
+    S.swap[u.id] = n
+    if n < SWAP_PASSES then return end
+    S.swap[u.id] = nil
+    local want_flag = dark and 'GRASP' or 'UPPERBODY'
+    for i, part in ipairs(parts) do
+        if part.flags[want_flag] and (not dark or part_free(u, i)) then
+            inv.body_part_id = i
+            inv.mode = df.inv_item_role_type.Strapped      -- (header: held as Strapped)
+            S.torch_bp[u.id] = i
+            u.flags4.any_texture_must_be_refreshed = true
+            S.swapped = S.swapped + 1
+            log('INFO', string.format('unit %d: torch #%d to %s (%s)', u.id, inv.item.id, part.token,
+                dark and 'in the dark' or 'in the light'))
+            return
+        end
+    end
+    -- (no free hand in the dark: the torch stays on the back, unlit)
 end
 
 -- ==========================================
@@ -390,7 +467,10 @@ local function poll()
     if not torch_sub and not lantern_subs then return end
     local mode = settings.get().auto_equip_lights or 0
     local now = now_ticks()
-    local is_night = native.daylight() < 500
+    -- Dark outdoors whenever the sky is below full day: dusk and dawn too, when
+    -- glows already show (user, 2026-12-18). The DLL's daylight is exactly
+    -- 1000 only in full day (daylight_at: smoothsteps reach 1).
+    local is_night = native.daylight() < 1000
     local claimed = collect_claimed()
     local free_lanterns = (mode >= 1 and lantern_subs) and collect_free('lantern', claimed) or {}
     local free_torches = (mode >= 2 and torch_sub) and collect_free('torch', claimed) or {}
@@ -426,6 +506,9 @@ local function poll()
             for _, id in ipairs(u.uniform.uniforms[0]) do
                 if carried[id] then carrier[id] = u end
             end
+
+            -- The torch: in a hand in the dark, on the back in the light (THE SWAP).
+            if u.uniform.cur_uniform == 0 then swap_torch(u, in_darkness(u, is_night)) end
 
             -- Darkness: clothing mode only, and not when the uniform holds a light.
             if mode > 0 and u.uniform.cur_uniform == 0 and not uniform_light then
@@ -473,8 +556,8 @@ end
 function start()
     stop()
     S.subs_found, S.torch_sub, S.lantern_subs = nil, nil, nil
-    S.cd, S.tried, S.dark_passes = {}, {}, {}
-    S.queued, S.kept, S.dark, S.last_err = 0, 0, 0, nil
+    S.cd, S.tried, S.dark_passes, S.swap, S.torch_bp = {}, {}, {}, {}, {}
+    S.queued, S.kept, S.dark, S.swapped, S.last_err = 0, 0, 0, 0, nil
     safe_poll()
     local function tick()
         safe_poll()
