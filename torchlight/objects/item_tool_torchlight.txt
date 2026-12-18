@@ -16,13 +16,15 @@ or equipped by an awake unit. Not granted to civ shield_type so only the
 	[UPSTEP:0]
 	[MATERIAL_SIZE:1]
 
-The belt lantern: forged from one metal bar at the metalsmith's forge
+The lantern: forged from one metal bar at the metalsmith's forge
 (granted to the fort civ at map load). Worn on the outer COVER layer of
 the lower body with minimal coverage and bulk so it stacks over trousers,
 armor and cloaks without occupying either hand or colliding with uniforms.
+Named plain "lantern" (2026-12-17): the same item hangs in a lamppost, so
+not "belt lantern"; how a worn one attaches is left implied.
 
 [ITEM_PANTS:ITEM_PANTS_TORCHLIGHT_LANTERN]
-	[NAME:belt lantern:belt lanterns]
+	[NAME:lantern:lanterns]
 	[ARMORLEVEL:0]
 	[LBSTEP:0]
 	[LAYER:COVER]

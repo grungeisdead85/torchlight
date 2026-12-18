@@ -84,6 +84,7 @@ local settings = reqscript('internal/torchlight/settings')
 local sky = reqscript('internal/torchlight/sky')
 local lights = reqscript('internal/torchlight/lights')
 local equip = reqscript('internal/torchlight/equip')
+local tint = reqscript('internal/torchlight/tint')
 local ui = reqscript('internal/torchlight/ui')
 
 local MOD_ID = 'torchlight'   -- must match [ID:...] in info.txt
@@ -169,7 +170,7 @@ local function grant()
     for code in pairs(want) do
         table.insert(rec.errors, 'building not in the raws: ' .. code)
     end
-    -- Grant the belt lantern to the fort civ so any civ can forge it from one metal bar.
+    -- Grant the lantern to the fort civ so any civ can forge it from one metal bar.
     pcall(function()
         local sub = nil
         for _, def in ipairs(df.global.world.raws.itemdefs.pants) do
@@ -189,7 +190,7 @@ local function grant()
             if add_unique(civ.entity_raw.equipment.pants_id, sub) then added = true end
         end
         if added then rec.added = rec.added + 1 end
-        table.insert(rec.buildings, { code = 'ITEM_PANTS_TORCHLIGHT_LANTERN', id = sub, added = added })
+        table.insert(rec.buildings, { code = 'ITEM_PANTS_TORCHLIGHT_LANTERN', id = sub, added = added, item = true })
     end)
     return rec
 end
@@ -220,6 +221,12 @@ local function start()
         tostring(rec.civ), tostring(rec.raw), rec.added, describe(rec)))
     for _, e in ipairs(rec.errors) do log('ERROR', 'GRANT', e) end
 
+    -- ---- COLOURED LANTERNS ----
+    -- The tint reactions pointed at this world's dye colours (tint.lua).
+    -- Gameplay, not lighting, so it runs whether or not the DLL starts.
+    local tok, terr = pcall(tint.start)
+    if not tok then log('ERROR', 'TINT', 'Tint reactions not set up: ' .. tostring(terr)) end
+
     -- ---- THE HOOK DLL ----
     -- Hooked once per session; filled again and turned on at every map load.
     local hok, hres, hwhy = pcall(native.start, { settings.to_dll() })
@@ -233,7 +240,7 @@ local function start()
         pcall(sky.start, native.set_cover)
         -- the torch stands, listed now and every 10 ticks (lights.lua)
         pcall(lights.start, native.patch_lights)
-        -- darkness-driven PickupEquipment for belt lanterns and torches (equip.lua)
+        -- darkness-driven PickupEquipment for lanterns and torches (equip.lua)
         pcall(equip.start)
         -- ensure HUD torch button and live-adjust dock are registered with overlay (ui.lua)
         pcall(ui.ensure_overlay)
@@ -389,7 +396,8 @@ if g then
     print(string.format('  fort civ %s, entity raw %s: grant ran %d time(s) this load, %d added.',
         tostring(g.civ), tostring(g.raw), S.grant_runs, g.added or 0))
     for _, b in ipairs(g.buildings) do
-        print(string.format('  building %s: def id %d%s', b.code, b.id, b.added and ', granted' or ', was already granted'))
+        print(string.format('  %s %s: def id %d%s', b.item and 'item' or 'building', b.code, b.id,
+            b.added and ', granted' or ', was already granted'))
     end
     for _, e in ipairs(g.errors) do print('  ERROR: ' .. e) end
 end
@@ -431,6 +439,9 @@ print(string.format('  fires: %d burning (r%d 0x%06X), %d campfires (r%d 0x%06X)
 local scans, sends, ms_avg, ms_max = lights.cost()
 print(string.format('  light list (Lua): %d scans, %d sent; %.2f ms a scan (%.2f at most).',
     scans, sends, ms_avg, ms_max))
+local slow_ms, slow_parts, full_ms, full_parts = lights.slowest()
+print(string.format('    slowest scan %.1f ms: %s.', slow_ms, slow_parts))
+print(string.format('    slowest full rescan %.1f ms: %s.', full_ms, full_parts))
 local gfound, gsent, gids = lights.glows()
 local pc = lights.plant_counts()
 local plabels = { 'tree', 'shrub', 'sapling', 'workshop', 'furniture', 'wall', 'floor', 'item', 'container', 'carried' }
@@ -448,10 +459,13 @@ for i = 1, 8 do
 end
 print(string.format('  glowing metals (%d veins found, raws: %s): %s.',
     vfound, mids ~= '' and mids or 'none', table.concat(mparts, ', ')))
+local tcol, tdyed, town, tslot, tslots, tover, thidden = tint.stats()
+print(string.format('  coloured lanterns: %d colours (%d with a dye in this world), %d on their own reaction, %d on slots (%d slots), %d slots unused%s.',
+    tcol, tdyed, town, tslot, tslots, thidden, #tover > 0 and ('; NO SLOT LEFT for ' .. table.concat(tover, ', ')) or ''))
 local plnt, ptor = lights.personal()
 local ewants, equeued, eup = equip.stats()
-print(string.format('  personal lights: %d belt lanterns (r%d 0x%06X), %d held torches (r%d 0x%06X);'
-    .. ' auto-equip mode %d (%d dark-flagged, %d queued, %d upgraded).',
+print(string.format('  personal lights: %d lanterns (r%d 0x%06X), %d held torches (r%d 0x%06X);'
+    .. ' auto-equip mode %d (%d in the dark without one, %d queued, %d squad lights kept for off duty).',
     plnt, st.lantern_radius, st.lantern_rgb, ptor, st.held_torch_radius, st.held_torch_rgb,
     settings.get().auto_equip_lights or 0, ewants, equeued, eup))
 if st.force_phase >= 0 or st.force_moon >= 0 or st.force_cover >= 0 then

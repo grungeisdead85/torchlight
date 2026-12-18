@@ -268,6 +268,20 @@ static const int KIND_TORCH = 1, KIND_FIRE = 2, KIND_CAMPFIRE = 3, KIND_HELD_TOR
                  KIND_LAMPPOST = 6;
 static const int KIND_MAT_BASE = 16, MAT_KINDS = 18;   // 16..25 plant_*, 26..33 metal_* (16 = wild trees)
                                         // in kind's low byte; material glows carry RGB in the upper 24 bits
+
+// (DYED LANTERNS) a lantern or lamp post whose lantern is glazed with a dye
+// carries the dye's hue (brightest channel 255) in the kind's upper 24 bits,
+// sent by lights.lua; 0 there is a plain lantern. The dyed light keeps the
+// lantern's own brightness: the hue scaled by the brightest channel of the
+// lantern colour, which already holds the strength setting.
+static inline uint32_t dyed_rgb(uint32_t kind_word, uint32_t base) {
+    const uint32_t hue = kind_word >> 8;
+    if (!hue) return base;
+    const uint32_t br = (base >> 16) & 255, bg = (base >> 8) & 255, bb = base & 255;
+    const uint32_t top = br > bg ? (br > bb ? br : bb) : (bg > bb ? bg : bb);
+    const uint32_t hr = (hue >> 16) & 255, hg = (hue >> 8) & 255, hb = hue & 255;
+    return ((hr * top / 255) << 16) | ((hg * top / 255) << 8) | (hb * top / 255);
+}
 static const int MOST_GLOW_RADIUS = 12; // a glowing plant's radius, at most (tiles)
 static const double MIDSUMMER_DAY = 126.0;   // SEASONS: 15 Malachite, from 0 at 1 Granite
 static const double DAYS_PER_YEAR = 336.0;
@@ -1050,8 +1064,8 @@ static void light_cells(int32_t wx, int32_t wy, int32_t wz, uint16_t z_present, 
         else if (kind == (uint32_t)KIND_FIRE) { r = fire_r; rgb = frgb; }
         else if (kind == (uint32_t)KIND_CAMPFIRE) { r = campfire_r; rgb = crgb; }
         else if (kind == (uint32_t)KIND_HELD_TORCH) { r = held_torch_r; rgb = htrgb; }
-        else if (kind == (uint32_t)KIND_LANTERN) { r = lantern_r; rgb = lrgb; }
-        else if (kind == (uint32_t)KIND_LAMPPOST) { r = lamppost_r; rgb = lprgb; }
+        else if (kind == (uint32_t)KIND_LANTERN) { r = lantern_r; rgb = dyed_rgb(L.kind, lrgb); }
+        else if (kind == (uint32_t)KIND_LAMPPOST) { r = lamppost_r; rgb = dyed_rgb(L.kind, lprgb); }
         else if (kind >= (uint32_t)KIND_MAT_BASE && kind < (uint32_t)(KIND_MAT_BASE + MAT_KINDS)) {
             const uint32_t idx = kind - (uint32_t)KIND_MAT_BASE;
             r = mat_r(B.mat_radius[idx]);

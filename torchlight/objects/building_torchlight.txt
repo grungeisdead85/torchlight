@@ -53,4 +53,4 @@ clearing before a save.
 	[TILE:1:1:19]
 	[COLOR:1:1:7:0:1]
 	[BUILD_ITEM:1:PANTS:ITEM_PANTS_TORCHLIGHT_LANTERN:NONE:NONE]
-	[TOOLTIP:A standing lamppost. Needs one belt lantern, forged from a metal bar.]
+	[TOOLTIP:A standing lamppost. Needs one lantern, forged from a metal bar.]

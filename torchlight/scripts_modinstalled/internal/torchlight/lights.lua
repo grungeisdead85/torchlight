@@ -90,6 +90,8 @@ local PLANT_SCAN_TICKS = 3600            -- ticks between wild plant sweeps (tim
 local PLANT_SLICE = 400                  -- plants checked per 10-tick step during a sweep
 local VEIN_SCAN_TICKS = 600              -- ticks between vein sweeps (time-sliced)
 local VEIN_SLICE = 80                    -- vein blocks checked per 10-tick step during a sweep
+local BLOCK_SLICE = 250                  -- map blocks read per 10-tick step while finding veins (vein_blocks):
+                                         -- the whole map read at once took 897 ms (measured 2026-12-17)
 local MAT_SCAN_TICKS = 300               -- ticks between building, bridge, item and construction scans
 local CARRIED_INV_TICKS = 100            -- ticks between full unit-inventory scans (positions still update every 10 ticks)
 local MAX_LIST = 32768                   -- the DLL's light list (5 fixed slot regions)
@@ -104,6 +106,19 @@ local PALETTE = {
 
 _G.torchlight_lights = _G.torchlight_lights or { timer = nil, key = '', count = 0, source = '-' }
 local S = _G.torchlight_lights
+
+-- A failed scan is written to torchlight.log, each distinct message once a
+-- session (the fast scan runs every 10 ticks and would flood the log).
+local function log_error(where, err)
+    local msg = where .. ': ' .. tostring(err)
+    S.logged = S.logged or {}
+    if S.logged[msg] then return end
+    S.logged[msg] = true
+    local f = io.open('torchlight.log', 'a')
+    if not f then return end
+    f:write(string.format('[%s] TORCHLIGHT LIGHTS ERROR | %s\n', os.date('%Y-%m-%d %H:%M:%S'), msg))
+    f:close()
+end
 
 local function building_def_ids()
     local stand, camp, lamp = nil, nil, nil
@@ -259,7 +274,7 @@ local function glowing_metals()
     return out
 end
 
--- Subtype IDs for the carried torch (ITEM_SHIELD) and belt lantern (ITEM_PANTS).
+-- Subtype IDs for the carried torch (ITEM_SHIELD) and lantern (ITEM_PANTS).
 local function light_item_defs()
     if S.item_defs_checked then return S.torch_sub, S.lantern_sub end
     S.item_defs_checked = true
@@ -274,6 +289,63 @@ local function light_item_defs()
         end
     end)
     return S.torch_sub, S.lantern_sub
+end
+
+-- ==========================================
+-- COLOURED LANTERNS (tint.lua makes them)
+-- ==========================================
+-- A lantern glazed with a dye shines in the dye's colour: the glaze is an
+-- improvement on the item made of the dye's own material, whose powder
+-- dye colour is a descriptor colour (orig_rgb, 0 to 255). Sent as the
+-- light's hue, brightest channel 255, in the kind's upper 24 bits; the DLL
+-- keeps the lantern's own brightness. A black dye has no hue and leaves
+-- the lantern its normal light. Hues are cached by material.
+local function dye_hue(mt, mi)
+    local key = mt * 1000000 + mi
+    local cache = S.dye_hues
+    if not cache then cache = {}; S.dye_hues = cache end
+    local hit = cache[key]
+    if hit ~= nil then return hit or nil end
+    local hue = false
+    local info = dfhack.matinfo.decode(mt, mi)
+    local pd = info and info.material.powder_dye or -1
+    local color = pd >= 0 and df.global.world.raws.descriptors.colors[pd] or nil
+    if color then
+        local r, g, b = color.orig_rgb[0], color.orig_rgb[1], color.orig_rgb[2]
+        local top = math.max(r, g, b)
+        if top > 0 then hue = { r / top, g / top, b / top } end
+    end
+    cache[key] = hue
+    return hue or nil
+end
+
+-- The light kind for one lantern item: KIND (plain) or KIND with its dye's hue.
+local function lantern_kind(it, kind)
+    for _, imp in ipairs(it.improvements) do
+        local hue = dye_hue(imp.mat_type, imp.mat_index)
+        if hue then return pack_kind(kind, hue) end
+    end
+    return kind
+end
+
+-- A built lamp post's light kind, from the lantern built into it. The
+-- lantern can't change while it stands, so it is read once per building.
+local function lamppost_kind(b)
+    local cache = S.lamp_kinds
+    if not cache then cache = {}; S.lamp_kinds = cache end
+    local hit = cache[b.id]
+    if hit then return hit end
+    local _, lantern_sub = light_item_defs()
+    local kind = KIND_LAMPPOST
+    for _, ref in ipairs(b.contained_items) do
+        local it = ref.item
+        if lantern_sub and it:getType() == df.item_type.PANTS and it:getSubtype() == lantern_sub then
+            kind = lantern_kind(it, KIND_LAMPPOST)
+            break
+        end
+    end
+    cache[b.id] = kind
+    return kind
 end
 
 local function plant_hue(mt, mi)
@@ -301,13 +373,14 @@ local function rebuild_lit_units(do_lantern, do_htorch, do_metal, do_plant)
     for _, u in ipairs(df.global.world.units.active) do
         local inv_list = u.inventory
         if #inv_list > 0 and not u.flags1.inactive and not u.flags2.killed then
-            local has_lantern, has_torch = false, false
+            local has_lantern, has_torch, lkind = false, false, nil
             local phue, mhue = nil, nil
             for _, inv in ipairs(inv_list) do
                 local it = inv.item
                 if inv.mode ~= r_haul then
                     local it_t = it:getType()
                     if do_lantern and lantern_sub and it_t == t_pants and it:getSubtype() == lantern_sub then
+                        if not has_lantern then lkind = lantern_kind(it, KIND_LANTERN) end
                         has_lantern = true
                     elseif do_htorch and torch_sub and it_t == t_shield and it:getSubtype() == torch_sub then
                         has_torch = true
@@ -329,6 +402,7 @@ local function rebuild_lit_units(do_lantern, do_htorch, do_metal, do_plant)
                 list[#list + 1] = {
                     uid = u.id,
                     lantern = has_lantern,
+                    lkind = lkind,
                     torch = has_torch,
                     mkind = mhue and pack_kind(KIND_METAL_CARRIED, mhue) or nil,
                     pkind = phue and pack_kind(KIND_PLANT_CARRIED, phue) or nil,
@@ -365,7 +439,7 @@ local function scan_carried()
                 local awake = not u.flags1.caged and (u.counters.unconscious or 0) <= 0
                 if awake and e.lantern and do_lantern and not seen_flame[pk] then
                     seen_flame[pk] = true
-                    out[#out + 1] = { p.x, p.y, p.z, KIND_LANTERN }
+                    out[#out + 1] = { p.x, p.y, p.z, e.lkind or KIND_LANTERN }
                     counts.lantern = counts.lantern + 1
                 elseif awake and e.torch and do_htorch and not seen_flame[pk] then
                     seen_flame[pk] = true
@@ -416,16 +490,28 @@ end
 -- Pre-extracts the exact glowing vein/spire tile coordinates inside each candidate
 -- map block once per map load (skipping empty bitmask rows), so rescans never walk
 -- all 256 tiles of every block.
+-- (2026-12-17) Read BLOCK_SLICE map blocks a call, picking up where the last
+-- call stopped (S.vein_extract), so the map-wide read is spread over ticks
+-- instead of freezing the game at load: returns the list once every block
+-- has been read, nil until then. The result depends only on the raws and
+-- the map, so it is kept for the whole load (refresh() no longer drops it).
 local function vein_blocks(mraws)
     if S.vein_blocks then return S.vein_blocks end
-    local list = {}
+    local ex = S.vein_extract
+    if not ex then
+        ex = { i = 0, list = {}, lf_cache = {}, gf_cache = {} }
+        S.vein_extract = ex
+    end
+    local list, lf_cache, gf_cache = ex.list, ex.lf_cache, ex.gf_cache
     local rx0, ry0 = df.global.world.map.region_x, df.global.world.map.region_y
-    local lf_cache, gf_cache = {}, {}
     local mat_feat = df.tiletype_material.FEATURE
     local mat_min = df.tiletype_material.MINERAL
     local shape_empty = df.tiletype_shape.EMPTY
+    local blocks = df.global.world.map.map_blocks
+    local last = math.min(#blocks - 1, ex.i + BLOCK_SLICE - 1)
     pcall(function()
-        for _, blk in ipairs(df.global.world.map.map_blocks) do
+        for bi = ex.i, last do
+            local blk = blocks[bi]
             local mp = blk.map_pos
             local local_hue, global_hue, min_evs = nil, nil, nil
             local lf = blk.local_feature
@@ -518,7 +604,9 @@ local function vein_blocks(mraws)
             end
         end
     end)
-    S.vein_blocks = list
+    ex.i = last + 1
+    if ex.i < #blocks then return nil end
+    S.vein_blocks, S.vein_extract = list, nil
     return list
 end
 
@@ -531,6 +619,7 @@ local function step_veins(limit)
         return true, {}
     end
     local vb = vein_blocks(mraws)
+    if not vb then return false end   -- still reading the map: the sweep starts once it is done
     local n = #vb
     if n == 0 then
         S.vein_sweep = nil
@@ -862,7 +951,7 @@ local function candidates()
     return df.global.world.buildings.all, 'all'
 end
 
--- Region 1 (1..2048): torch stands, lampposts, campfires, carried lights (every 10 ticks).
+-- Region 1 (1..2048): torch stands, lamp posts, campfires, carried lights (every 10 ticks).
 local function scan_fast(stand_id, camp_id, lamp_id)
     local out, camps, lamps = {}, 0, 0
     if stand_id or camp_id or lamp_id then
@@ -879,9 +968,12 @@ local function scan_fast(stand_id, camp_id, lamp_id)
                 return nil
             end)
             if ok and kind then
-                out[#out + 1] = { b.centerx, b.centery, b.z, kind }
                 if kind == KIND_CAMPFIRE then camps = camps + 1
-                elseif kind == KIND_LAMPPOST then lamps = lamps + 1 end
+                elseif kind == KIND_LAMPPOST then
+                    lamps = lamps + 1
+                    kind = lamppost_kind(b)   -- (a lantern glazed with dye: its colour)
+                end
+                out[#out + 1] = { b.centerx, b.centery, b.z, kind }
             end
         end
     end
@@ -899,6 +991,7 @@ local function scan_fast(stand_id, camp_id, lamp_id)
         S.carried_counts = ccounts
         for _, c in ipairs(carried) do out[#out + 1] = c end
     else
+        if not ok_c then log_error('carried lights', carried) end
         S.carried_counts = { plant = 0, metal = 0, torch = 0, lantern = 0 }
     end
     return out
@@ -1000,13 +1093,24 @@ local function update(patch_fn, sync)
         S.regions[1], S.regions[2], S.regions[3], S.regions[4], S.regions[5]
     local stand_id, camp_id, lamp_id = building_def_ids()
     local dirty = {}
+    -- (timing) ms spent in each part of this scan, for the status: which
+    -- part a slow scan spends its time in.
+    local parts, mark = {}, t0
+    local function lap(name)
+        local t = os.clock()
+        parts[name] = (t - mark) * 1000
+        mark = t
+    end
 
     -- Region 1: fast dynamic lights (every 10 ticks; carried inventory rebuilt every 100 ticks)
     local ok_f, flist = pcall(scan_fast, stand_id, camp_id, lamp_id)
     if ok_f and flist then
         local ch, a, b = place_region(r_fast, flist)
         if ch then dirty[#dirty + 1] = { a, b, r_fast.slots } end
+    elseif not ok_f then
+        log_error('stands, campfires, lamp posts', flist)
     end
+    lap('fast')
 
     -- Fast watch: if any glowing bridge raised/lowered/retracted/disappeared, trigger immediate rescan.
     if not sync and S.glow_bridges and #S.glow_bridges > 0 then
@@ -1035,6 +1139,7 @@ local function update(patch_fn, sync)
         if ch then dirty[#dirty + 1] = { a, b, r_mat.slots } end
     end
     S.mat_ticks = S.mat_ticks - SCAN_TICKS
+    lap('materials')
 
     -- Region 3: revealed glowing metal veins & spires (time-sliced VEIN_SLICE blocks/step)
     local do_vein = enabled_pair(settings.get(), 'metal_vein')
@@ -1059,6 +1164,7 @@ local function update(patch_fn, sync)
     else
         S.vein_ticks = S.vein_ticks - SCAN_TICKS
     end
+    lap('veins')
 
     -- Region 4: wild cavern trees, shrubs & saplings (time-sliced PLANT_SLICE plants/step)
     local plant_dirty = S.plant_filter_dirty
@@ -1082,6 +1188,7 @@ local function update(patch_fn, sync)
         local ch, a, b = place_region(r_plant, active_plants())
         if ch then dirty[#dirty + 1] = { a, b, r_plant.slots } end
     end
+    lap('plants')
 
     -- Region 5: wildfires (skipped completely when no fires exist and none were lit)
     local fcount = 0
@@ -1102,6 +1209,7 @@ local function update(patch_fn, sync)
         local ch, a, b = place_region(r_fire, fire_list)
         if ch then dirty[#dirty + 1] = { a, b, r_fire.slots } end
     end
+    lap('fires')
 
     if #dirty > 0 then
         local total_top, total_active = 0, 0
@@ -1113,11 +1221,20 @@ local function update(patch_fn, sync)
         patch_fn(dirty, total_top)
         S.sends = (S.sends or 0) + 1
     end
+    lap('send')
 
+    -- (timing) Regular scans and full rescans (sync: map load, `torchlight
+    -- set`, a setting turning a light kind on or off) are kept apart: a
+    -- full rescan reads everything at once by design, and its time hid
+    -- the regular scans' worst case in one number before.
     local ms = (os.clock() - t0) * 1000
-    S.scans = (S.scans or 0) + 1
-    S.ms_total = (S.ms_total or 0) + ms
-    if ms > (S.ms_max or 0) then S.ms_max = ms end
+    if sync then
+        if ms > (S.sync_max or 0) then S.sync_max, S.sync_parts = ms, parts end
+    else
+        S.scans = (S.scans or 0) + 1
+        S.ms_total = (S.ms_total or 0) + ms
+        if ms > (S.ms_max or 0) then S.ms_max, S.max_parts = ms, parts end
+    end
 end
 
 -- At map load: zeroes the DLL light list, runs the initial scan synchronously, then ticks every SCAN_TICKS.
@@ -1133,8 +1250,11 @@ function start(patch_fn)
     }
     S.count = 0
     S.scans, S.sends, S.ms_total, S.ms_max = 0, 0, 0, 0
+    S.sync_max, S.sync_parts, S.max_parts = 0, nil, nil
     S.glow_raws, S.glow_metals, S.vein_blocks, S.item_defs_checked = nil, nil, nil, nil
+    S.vein_extract = nil
     S.torch_sub, S.lantern_sub = nil, nil
+    S.dye_hues, S.lamp_kinds = nil, nil
     S.plants, S.plant_sweep, S.vein_sweep, S.lit_units = nil, nil, nil, nil
     S.mats_ready, S.mat_counts, S.carried_counts, S.wild_counts, S.glow_bridges = nil, nil, nil, nil, nil
     S.vein_found, S.vein_sent = 0, 0
@@ -1151,8 +1271,9 @@ end
 
 -- Forces an immediate synchronous rescan (e.g. after `torchlight set`).
 function refresh()
-    S.glow_metals = nil
-    S.vein_blocks = nil
+    -- (the glowing metals and the vein tiles depend only on the raws and the
+    -- map, not on settings: both are kept, so a refresh no longer re-reads
+    -- the whole map, 897 ms measured 2026-12-17)
     S.vein_sweep = nil
     S.lit_units = nil
     S.mat_ticks = 0
@@ -1177,6 +1298,19 @@ end
 
 function lampposts()
     return S.lampposts or 0
+end
+
+-- Where the slowest regular scan and the slowest full rescan spent their
+-- time: { total, 'fast 1.2, materials 0.4, ...' } each (nil before any).
+local PART_ORDER = { 'fast', 'materials', 'veins', 'plants', 'fires', 'send' }
+local function part_words(p)
+    if not p then return 'none yet' end
+    local t = {}
+    for _, k in ipairs(PART_ORDER) do t[#t + 1] = string.format('%s %.1f', k, p[k] or 0) end
+    return table.concat(t, ', ')
+end
+function slowest()
+    return S.ms_max or 0, part_words(S.max_parts), S.sync_max or 0, part_words(S.sync_parts)
 end
 
 -- The Lua side's cost: scans, sends, ms a scan on average and at most.
@@ -1210,7 +1344,7 @@ function metal_counts()
         c.m_item or 0, c.m_cont or 0, cc.metal or 0 }, S.vein_found or 0, table.concat(ids, ', ')
 end
 
--- Active personal lights carried by awake units: belt lanterns, equipped off-hand torches.
+-- Active personal lights carried by awake units: lanterns, equipped off-hand torches.
 function personal()
     local cc = S.carried_counts or {}
     return cc.lantern or 0, cc.torch or 0
