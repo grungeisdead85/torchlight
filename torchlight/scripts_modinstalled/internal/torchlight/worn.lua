@@ -38,18 +38,25 @@
 -- don't wear lanterns.
 --
 -- BODY SIZES (2026-12-18): one creature can draw more than one body. The
--- playing_goblins ogres draw a large body above a body size
--- (CONDITION_BODY_SIZE_MIN 4500000 for the ogre, 5500000 for the blind
--- cave ogre) and the regular one below it, each with its own pants
--- layers, and the hip sits elsewhere on each: a big blind cave ogre
--- needed -9,-5 where a small one was fine at -9,0. So the lantern gets
--- one band per body_size_min among the set's pants layers, each placed
--- by its own offset. A unit big enough for a large band also meets the
--- regular band's minimum (0), so in such a set the bands share a layer
--- group of their own, largest first: DF draws only the first match in a
--- group, so each unit gets one lantern. UNTESTED: that DF takes a group
--- number no layer of the set used before (one past the highest). A set
--- with one band stays in no group, as measured.
+-- playing_goblins ogres draw a large body from a body size up and the
+-- regular one below it, each with its own pants layers, and the hip sits
+-- elsewhere on each. DF picks the body by the unit's size_cur (measured
+-- 2026-12-18: a blind cave ogre at size_cur 553444, size_base 536938,
+-- drew the 550000 body), and size_cur moves with the unit, so an ogre
+-- near the line can change body between looks (the likely reason the
+-- blind cave ogres seemed to need a new offset each time). `torchlight worn who`
+-- shows each wearer's sizes and band. The
+-- layers hold 450000 (ogre) and 550000 (blind cave ogre), not the
+-- 4500000 and 5500000 written in playing_goblins' raws: key offsets by
+-- the number the status line shows. So the lantern gets one band per
+-- body_size_min among the set's pants layers, each placed by its own
+-- offset. A unit big enough for a large band also meets the regular
+-- band's minimum (0), so in such a set the bands share a layer group of
+-- their own, largest first: DF draws only the first match in a group, so
+-- each unit gets one lantern. Measured in play: DF takes a group number
+-- no layer of the set used before (one past the highest); large and
+-- regular ogres each showed one lantern, placed apart. A set with one
+-- band stays in no group, as measured.
 --
 -- ONE LAYER PER COLOUR: each layer requires PANTS of the lantern
 -- subtypes of one colour (tint.lua's def_colour); the plain lantern and
@@ -77,13 +84,16 @@ local POLL_TICKS = 300                      -- between checks for new colours or
 -- Pixel offset of the art below, by creature id: 'ID' places the regular
 -- body, 'ID@<size>' the body drawn from that body size up (BODY SIZES);
 -- a band with no entry of its own takes the creature's, then DEFAULT.
--- All measured in play, 2026-12-18 (troll, human, elf, kobold, dwarf fine
--- at DEFAULT).
+-- Measured in play, 2026-12-18 (human, elf, kobold, dwarf fine at
+-- DEFAULT).
 local OFFSETS = {
     DEFAULT = { x = -9, y = 0 },
     GOBLIN = { x = -9, y = 0 },
-    OGRE = { x = -5, y = -1 },                             -- regular body
-    ['BLIND_CAVE_OGRE@5500000'] = { x = -9, y = -5 },      -- large body (playing_goblins)
+    TROLL = { x = -10, y = -2 },                           -- clear of a tool held across both hands
+    OGRE = { x = -5, y = -2 },                             -- regular body
+    ['OGRE@450000'] = { x = -9, y = -5 },                  -- large body (playing_goblins)
+    BLIND_CAVE_OGRE = { x = -9, y = -6 },                  -- regular body
+    ['BLIND_CAVE_OGRE@550000'] = { x = -9, y = -7 },       -- large body (playing_goblins), the biggest
 }
 
 _G.torchlight_worn = _G.torchlight_worn or {}
@@ -301,6 +311,7 @@ function rebuild()
     make_sprites(groups)
     S.creatures, S.sets, S.layers = 0, 0, 0
     S.placed = {}
+    S.bands_by = {}     -- creature id -> { band size -> offset } (who() reads it)
     S.sets_by = {}      -- creature id -> sets given lanterns (set_offset reports it)
     for _, cr in ipairs(df.global.world.raws.creatures.all) do
         local gr = cr.graphics
@@ -333,7 +344,7 @@ function rebuild()
             end
             if touched then
                 S.creatures = S.creatures + 1
-                -- 'OGRE -5,-1 (4500000+ -5,-1)': the regular body, then each larger band
+                -- 'OGRE -5,-2 (450000+ -9,-5)': the regular body, then each larger band
                 local sizes = {}
                 for min in pairs(placed) do sizes[#sizes + 1] = min end
                 table.sort(sizes)
@@ -346,6 +357,7 @@ function rebuild()
                 local text = cr.creature_id .. ' ' .. parts[1]
                 if #parts > 1 then text = text .. ' (' .. table.concat(parts, ', ', 2) .. ')' end
                 table.insert(S.placed, text)
+                S.bands_by[cr.creature_id] = placed
             end
         end
     end
@@ -416,6 +428,47 @@ function set_offset(creature_id, x, y, size)
     rebuild()
     note_texpos()
     return creature_id, S.sets_by[creature_id] or 0
+end
+
+-- For `torchlight worn who`: one line per active unit wearing a lantern,
+-- with its body size and the band (BODY SIZES) its size reaches, largest
+-- first, as DF picks within the group. DF compares size_cur with
+-- body_size_min (BODY SIZES, measured); size_base is shown beside it
+-- (df-structures size_info: size_cur current_body_size_3D, size_base
+-- pre_layer_body_size_3D).
+function who()
+    local defs = df.global.world.raws.itemdefs.pants
+    local lines = {}
+    for _, u in ipairs(df.global.world.units.active) do
+        local wearing = false
+        for _, inv in ipairs(u.inventory) do
+            local it = inv.item
+            if it:getType() == df.item_type.PANTS then
+                local d = defs[it:getSubtype()]
+                if d and d.id:sub(1, #LANTERN_PREFIX) == LANTERN_PREFIX then wearing = true end
+            end
+        end
+        if wearing then
+            local id = df.global.world.raws.creatures.all[u.race].creature_id
+            local bands = S.bands_by and S.bands_by[id]
+            local size = u.body.size_info.size_cur
+            local band, off
+            if bands then
+                local mins = {}
+                for min in pairs(bands) do mins[#mins + 1] = min end
+                table.sort(mins, function(a, b) return a > b end)
+                for _, min in ipairs(mins) do
+                    if size >= min then band, off = min, bands[min]; break end
+                end
+            end
+            lines[#lines + 1] = string.format('unit %d %s: size_cur %d, size_base %d; %s',
+                u.id, id, size, u.body.size_info.size_base,
+                not bands and 'no lantern layers'
+                or not band and 'below every band (no lantern drawn)'
+                or string.format('band %s at %d,%d', band > 0 and (band .. '+') or 'regular', off.x, off.y))
+        end
+    end
+    return lines
 end
 
 -- For the status command: layers, creatures, sets, ms, placements.

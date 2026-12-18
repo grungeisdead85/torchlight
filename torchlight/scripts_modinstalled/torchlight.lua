@@ -172,27 +172,43 @@ local function grant()
         table.insert(rec.errors, 'building not in the raws: ' .. code)
     end
     -- Grant the lantern to the fort civ so any civ can forge it from one metal bar.
-    pcall(function()
-        local sub = nil
-        for _, def in ipairs(df.global.world.raws.itemdefs.pants) do
-            if def.id == 'ITEM_PANTS_TORCHLIGHT_LANTERN' then sub = def.subtype; break end
-        end
-        if not sub then return end
-        local function add_unique(vec, v)
-            for _, x in ipairs(vec) do if x == v then return false end end
-            vec:insert('#', v)
-            return true
+    -- Two lists take it: the civ's resources.pants_type and its entity raw's
+    -- equipment.pants_id. The raw keeps pants_rarity parallel to pants_id
+    -- (df-structures), and fortress mode crafts only COMMON entries, so the
+    -- lantern gets a rarity too: 0, COMMON (measured 2026-12-18 on
+    -- GOBLIN_PLAYABLE, where every pants entry is COMMON and reads 0). Before
+    -- this the lantern had no rarity entry, so DF read past the end of
+    -- pants_rarity for it (10 ids, 9 rarities). pants_str, the raw's token
+    -- text from parsing, is left one short: what format it holds is unknown,
+    -- and nothing found reads it after parsing.
+    local COMMON = 0
+    local lantern_sub
+    for _, def in ipairs(df.global.world.raws.itemdefs.pants) do
+        if def.id == 'ITEM_PANTS_TORCHLIGHT_LANTERN' then lantern_sub = def.subtype; break end
+    end
+    if not lantern_sub then
+        table.insert(rec.errors, 'item not in the raws: ITEM_PANTS_TORCHLIGHT_LANTERN')
+    else
+        local function has(vec, v)
+            for _, x in ipairs(vec) do if x == v then return true end end
+            return false
         end
         local added = false
-        if civ.resources and civ.resources.pants_type then
-            if add_unique(civ.resources.pants_type, sub) then added = true end
-        end
-        if civ.entity_raw.equipment and civ.entity_raw.equipment.pants_id then
-            if add_unique(civ.entity_raw.equipment.pants_id, sub) then added = true end
+        local pt = civ.resources.pants_type
+        if not has(pt, lantern_sub) then pt:insert('#', lantern_sub); added = true end
+        local eq = civ.entity_raw.equipment
+        if not has(eq.pants_id, lantern_sub) then
+            if #eq.pants_rarity ~= #eq.pants_id then
+                table.insert(rec.errors, string.format('pants lists already uneven before the grant: %d ids, %d rarities',
+                    #eq.pants_id, #eq.pants_rarity))
+            end
+            eq.pants_id:insert('#', lantern_sub)
+            eq.pants_rarity:insert('#', COMMON)
+            added = true
         end
         if added then rec.added = rec.added + 1 end
-        table.insert(rec.buildings, { code = 'ITEM_PANTS_TORCHLIGHT_LANTERN', id = sub, added = added, item = true })
-    end)
+        table.insert(rec.buildings, { code = 'ITEM_PANTS_TORCHLIGHT_LANTERN', id = lantern_sub, added = added, item = true })
+    end
     -- Grant the lantern post (a METAL_MAT tool) the same way, so the forge
     -- offers it in any metal as DF's own tool job.
     pcall(function()
@@ -402,7 +418,7 @@ elseif args[1] == 'worn' then
     -- torchlight worn offset <CREATURE> <x> <y> [<size>]: place the worn
     -- lantern on one creature live (this session only; worn.lua says how a
     -- mod keeps it). <size> places one body band instead of the regular body:
-    -- the number the worn lanterns status line shows, e.g. 4500000 for the
+    -- the number the worn lanterns status line shows, e.g. 450000 for the
     -- large ogre (worn.lua, BODY SIZES).
     local size = args[6] and tonumber(args[6]) or nil
     if args[2] == 'offset' and args[3] and tonumber(args[4]) and tonumber(args[5])
@@ -415,8 +431,13 @@ elseif args[1] == 'worn' then
         else
             print(string.format('torchlight: no creature %s has worn lantern layers; nothing moved. The worn lanterns line in `torchlight` lists those that do.', id))
         end
+    elseif args[2] == 'who' then
+        -- torchlight worn who: every lantern wearer, its body size and band.
+        local lines = worn.who()
+        if #lines == 0 then print('torchlight: nobody here is wearing a lantern.') end
+        for _, l in ipairs(lines) do print('  ' .. l) end
     else
-        print('torchlight: usage: torchlight worn offset <CREATURE> <x> <y> [<size>]')
+        print('torchlight: usage: torchlight worn offset <CREATURE> <x> <y> [<size>], or torchlight worn who')
     end
     return
 elseif args[1] == 'cell' then
