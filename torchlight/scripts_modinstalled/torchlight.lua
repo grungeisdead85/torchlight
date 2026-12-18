@@ -111,6 +111,26 @@ local function log(typ, subject, msg)
     end)
 end
 
+-- The log is capped (2026-12-18: it had grown over days of play). At each
+-- map load, a log over LOG_MAX bytes is moved to torchlight.old.log (the
+-- previous one is replaced) and a fresh one begins, so at most about twice
+-- LOG_MAX is kept and the last session's lines stay readable. Every module
+-- appends to the same file; this is the only place it is trimmed.
+local LOG_MAX = 512 * 1024
+local LOG_OLD = 'torchlight.old.log'
+
+local function trim_log()
+    local f = io.open(LOG_FILE, 'r')
+    if not f then return end
+    local size = f:seek('end')
+    f:close()
+    if size and size > LOG_MAX then
+        os.remove(LOG_OLD)
+        os.rename(LOG_FILE, LOG_OLD)
+        log('INFO', 'LOG', string.format('Previous log (%d KB) moved to %s.', size // 1024, LOG_OLD))
+    end
+end
+
 -- ==========================================
 -- RUNNING STATE (shared: ONE STATE FOR EVERY COPY, above)
 -- ==========================================
@@ -313,6 +333,7 @@ end
 
 dfhack.onStateChange[HOOK] = function(sc)
     if sc == SC_MAP_LOADED then
+        trim_log()   -- (LOG: the cap)
         if not dfhack.isMapLoaded() then return end
         if df.global.gamemode ~= df.game_mode.DWARF then return end
         if not mod_active_here() then return end

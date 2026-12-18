@@ -76,12 +76,18 @@
 -- the RH tokens, early in the set, group 1, drawn behind the body; {9,9} the
 -- LH tokens, last group, drawn in front). So for each hand that has shield
 -- layers, a torch layer requiring the torch subtype goes in that hand's
--- layer group, right after its last shield layer, its item condition copied
--- from that shield layer. The hand is named by the body part check_bp points
+-- layer group's place in the set, right after its last shield layer, its item
+-- condition copied from that shield layer. The hand is named by the body part check_bp points
 -- at (caste 0's body part token, e.g. RH, LH), so modded bodies name their
 -- own. Body size bands as for lanterns (BODY SIZES), largest first within
--- the group; the torch's own layers never match a shield, so first match in
--- the group is still the right one. Sprites in fixed colours: a lit torch
+-- their group. A group of the torch's own, not the hand's (2026-12-18): DF
+-- draws only the first matching layer of a group, and a graphics set may put
+-- other items' art in a hand's group (in the user's goblin set the left hand's
+-- group 159 holds CLOTHING_LH_POLEAXE_* layers for a poleaxe held in the RIGHT
+-- hand, bp 8), which then hid a torch held in the left (torchlight-hand-probe,
+-- unit 6495). Each hand's torch layers take a fresh group number (one past the
+-- set's highest, as the lantern bands do) at the same place in the set, so the
+-- drawing order is kept and nothing else can win over them. Sprites in fixed colours: a lit torch
 -- in a hand, an unlit one slung on the back.
 -- On the back (2026-12-18): DF straps a fetched torch to the upper body,
 -- where no shield layer is drawn, and equip.lua keeps it there in the light
@@ -504,12 +510,14 @@ function rebuild()
                         for _, h in ipairs(hands) do
                             local hand = hand_name(cr, h.bp)
                             torch_placed[hand] = torch_placed[hand] or {}
+                            -- this hand's torch layers: a group of their own (header: HELD TORCHES)
+                            local tg = own_group(set)
                             for k, b in ipairs(h.bands) do
                                 local off = torch_offset(cr.creature_id, hand, b.min)
                                 torch_placed[hand][b.min] = off
                                 -- band k goes k places after the hand's last shield: largest first
                                 set.graphics_layer:insert(h.last + k, new_layer(b.tmpl, TORCH_TOKEN .. '_' .. hand,
-                                    S.torch_handle, df.item_type.SHIELD, { torch_sub }, off, h.group))
+                                    S.torch_handle, df.item_type.SHIELD, { torch_sub }, off, tg))
                                 S.torch_layers = S.torch_layers + 1
                             end
                         end

@@ -69,11 +69,20 @@
 -- a hand goes to the UPPERBODY part. No free hand: it stays on the back,
 -- unlit. Clothing mode only (cur_uniform 0): on duty a soldier's torch is
 -- DF's (squad shield slot).
--- Held as Strapped, not Weapon (2026-12-18): moved to RH as Weapon, the
--- torch was put back on the upper body by DF again and again (the log
--- showed the same units' torches moved to RH every minute or two, never
--- back by us), lighting and going out. The first test, Strapped in LH,
--- stayed. DF's own Weapon hold (while mining) is left alone.
+-- DF'S DRAW AND SHEATHE (read from the 53.18 exe, lighting/DF_EQUIPMENT_RULES.md
+-- R9): on passes of its own DF sorts a unit's weapons and shields (the torch
+-- is a shield) by whether the unit is READY:
+--   * READY (a military profession, or the Mining, Wood Cutting or Hunting
+--     labor enabled): every Strapped weapon or shield goes to a free hand as
+--     Weapon. A hand is free when it holds no Weapon-mode item.
+--   * Not ready: every weapon or shield held as Weapon goes to body part 0
+--     (the upper body) as Strapped. Strapped items are left where they are.
+-- So the swap holds a torch as Strapped, which DF leaves alone, and a torch
+-- DF holds as Weapon belongs to a READY unit: DF draws it again on its next
+-- pass whatever we do, so it stays in hand and lit (decided 2026-12-18).
+-- Accepted cost: a READY unit whose weapon is two-handed for him (unit
+-- size_base <= the weapon's two_handed) fights at half rating with it while
+-- the torch is out (R10). Combat only, never work.
 -- DF's own moves don't refresh the unit's sprite, so a torch DF moved
 -- still drew where it was: a unit whose torch changed body part since the
 -- last pass is refreshed here.
@@ -344,24 +353,15 @@ end
 -- A light goes into CLOTHING (sorted) and uniform_pickup: DF then gives the
 -- unit a PickupEquipment job when it is free (measured on non-squad units,
 -- playing_goblins 2026-12-02). Lantern first: it leaves both hands free. A
--- torch only if the unit's off hand is free: no shield carried or listed,
--- no two-handed or ranged weapon carried.
+-- torch only if no shield is carried or listed: a shield takes the hand a
+-- torch would use (DF_EQUIPMENT_RULES.md R8, R9). No test on weapons: DF never
+-- refuses a second item beside one, two-handed or ranged (R4), and whether a
+-- hand is really free is decided when the torch is drawn (THE SWAP, part_free;
+-- DF's own draw for READY units).
 local function hands_free(u)
-    local size = u.body.size_info.size_cur
-    if size <= 0 then size = 6000 end
     local function blocks(it)
-        local t = it:getType()
-        if t == df.item_type.SHIELD then return true end
-        if t == df.item_type.WEAPON then
-            local st = it.subtype
-            -- A pick never blocks: in play (2026-12-18) DF held a pick in one hand
-            -- and the torch in the other while mining, though the pick's
-            -- TWO_HANDED (47500) is far over a goblin's size_cur (about 7750), so
-            -- this check would call it two-handed and leave every miner unlit.
-            if st.skill_melee == df.job_skill.MINING then return false end
-            return st.skill_ranged ~= df.job_skill.NONE or st.two_handed > size
-        end
-        return false
+        -- (the torch is a SHIELD too: a torch the unit has is not a blocker)
+        return it:getType() == df.item_type.SHIELD and light_kind(it) ~= 'torch'
     end
     for _, inv in ipairs(u.inventory) do
         if CARRIED[inv.mode] and blocks(inv.item) then return false end
@@ -412,10 +412,9 @@ local function swap_torch(u, dark)
     S.torch_bp[u.id] = bp
     local in_hand = bp >= 0 and bp < #parts and parts[bp].flags.GRASP
     if dark == in_hand then S.swap[u.id] = nil; return end     -- already where it belongs
-    -- DF's own hold is left alone: a torch DF holds as Weapon (a miner, pick
-    -- in the other hand) went straight back to his hand each time we
-    -- strapped it, a pass apart (log, 2026-12-18). It stays out until DF
-    -- itself puts it away.
+    -- Held as Weapon means DF drew it, which only happens to a READY unit's
+    -- torch (header: DF's draw and sheathe). It stays out; DF straps it again
+    -- itself if the unit stops being READY.
     if inv.mode == df.inv_item_role_type.Weapon then S.swap[u.id] = nil; return end
     local n = (S.swap[u.id] or 0) + 1
     S.swap[u.id] = n
