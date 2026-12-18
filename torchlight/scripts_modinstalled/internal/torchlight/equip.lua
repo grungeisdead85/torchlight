@@ -3,7 +3,8 @@
 -- ==========================================
 -- TORCHLIGHT: CARRIED LIGHTS THROUGH DF'S OWN EQUIPMENT SYSTEM
 -- ==========================================
--- Lanterns (ITEM_PANTS_TORCHLIGHT_LANTERN) and torches
+-- Lanterns (ITEM_PANTS_TORCHLIGHT_LANTERN, and every coloured one,
+-- ITEM_PANTS_TORCHLIGHT_LANTERN_<colour>) and torches
 -- (ITEM_SHIELD_TORCHLIGHT_TORCH) reach units only through DF's own
 -- machinery. Nothing is teleported, no squad data is written, and DF's
 -- uniform choices are never overridden.
@@ -18,6 +19,11 @@
 --     whose uniform has no light): darkness queues a free, reachable light
 --     through DF's PickupEquipment, the playing_goblins way (THE PICKUP).
 --   * A light, once carried, is kept: Torchlight never takes one away.
+--   * Not all at once (2026-12-17: every unit in the dark took a lantern
+--     on the same pass, so a new lantern was gone before a dyer could
+--     claim it): a unit must be in the dark DARK_PASSES passes in a row
+--     (a short trip below does not cost a light), and at most
+--     QUEUE_PER_PASS pickups are queued across the fort each pass.
 --
 -- WHAT DF DOES WITH ITS LISTS (measured 2026-12-17, torchlight-squad-probe,
 -- unit 6529, squad 128):
@@ -59,6 +65,8 @@ local native = reqscript('internal/torchlight/native')
 local POLL_TICKS = 100       -- one pass every 100 ticks
 local RETRY_TICKS = 4800     -- an item a unit failed to fetch is passed over this long, for that unit
 local EMPTY_CD_TICKS = 600   -- a unit that found nothing to fetch waits this long before looking again
+local DARK_PASSES = 3        -- passes in a row in the dark before a unit asks for a light
+local QUEUE_PER_PASS = 2     -- pickups queued across the fort in one pass, at most
 
 -- Inventory modes that count as carrying (Hauled is moving it, not using it)
 local CARRIED = {}
@@ -82,17 +90,22 @@ end
 -- ==========================================
 -- OUR ITEMS
 -- ==========================================
--- The torch and lantern subtypes, found once a load from the raws.
+-- The torch subtype and the lantern family's subtypes (a set: the plain
+-- lantern and every coloured one), found once a load from the raws.
+local LANTERN_PREFIX = 'ITEM_PANTS_TORCHLIGHT_LANTERN'
 local function light_subtypes()
-    if S.subs_found then return S.torch_sub, S.lantern_sub end
+    if S.subs_found then return S.torch_sub, S.lantern_subs end
     S.subs_found = true
     for _, d in ipairs(df.global.world.raws.itemdefs.shields) do
         if d.id == 'ITEM_SHIELD_TORCHLIGHT_TORCH' then S.torch_sub = d.subtype end
     end
     for _, d in ipairs(df.global.world.raws.itemdefs.pants) do
-        if d.id == 'ITEM_PANTS_TORCHLIGHT_LANTERN' then S.lantern_sub = d.subtype end
+        if d.id:sub(1, #LANTERN_PREFIX) == LANTERN_PREFIX then
+            S.lantern_subs = S.lantern_subs or {}
+            S.lantern_subs[d.subtype] = true
+        end
     end
-    return S.torch_sub, S.lantern_sub
+    return S.torch_sub, S.lantern_subs
 end
 
 -- 'torch', 'lantern' or nil.
@@ -100,7 +113,7 @@ local function light_kind(it)
     if not it then return nil end
     local t, st = it:getType(), it:getSubtype()
     if t == df.item_type.SHIELD and st == S.torch_sub then return 'torch' end
-    if t == df.item_type.PANTS and st == S.lantern_sub then return 'lantern' end
+    if t == df.item_type.PANTS and S.lantern_subs and S.lantern_subs[st] then return 'lantern' end
     return nil
 end
 
@@ -374,16 +387,18 @@ end
 -- THE PASS
 -- ==========================================
 local function poll()
-    local torch_sub, lantern_sub = light_subtypes()
-    if not torch_sub and not lantern_sub then return end
+    local torch_sub, lantern_subs = light_subtypes()
+    if not torch_sub and not lantern_subs then return end
     local mode = settings.get().auto_equip_lights or 0
     local now = now_ticks()
     local is_night = native.daylight() < 500
     local claimed = collect_claimed()
-    local free_lanterns = (mode >= 1 and lantern_sub) and collect_free('lantern', claimed) or {}
+    local free_lanterns = (mode >= 1 and lantern_subs) and collect_free('lantern', claimed) or {}
     local free_torches = (mode >= 2 and torch_sub) and collect_free('torch', claimed) or {}
 
     local carrier, squad_owned = {}, {}   -- item id -> unit carrying it in CLOTHING; ids a squad holds
+    local budget = QUEUE_PER_PASS
+    local dark_now = {}                   -- unit id -> passes in a row in the dark, this pass
     S.dark = 0
     for _, u in ipairs(df.global.world.units.active) do
         if can_equip(u) then
@@ -422,13 +437,16 @@ local function poll()
                 prune_pickups(u, upos, carried, tried, now)
                 if not has_light and upos and in_darkness(u, is_night) then
                     S.dark = S.dark + 1
-                    if now >= (S.cd[u.id] or 0) then
+                    local passes = (S.dark_passes[u.id] or 0) + 1
+                    dark_now[u.id] = passes
+                    if passes >= DARK_PASSES and budget > 0 and now >= (S.cd[u.id] or 0) then
                         local it = nearest(free_lanterns, u, upos, claimed, tried, now, 'lantern')
                         if not it and hands_free(u) then
                             it = nearest(free_torches, u, upos, claimed, tried, now, 'torch')
                         end
                         if it then
                             queue(u, it, claimed, tried, now)
+                            budget = budget - 1
                         else
                             S.cd[u.id] = now + EMPTY_CD_TICKS
                         end
@@ -437,6 +455,7 @@ local function poll()
             end
         end
     end
+    S.dark_passes = dark_now   -- (a unit out of the dark, or lit, starts again from 0)
     sync_owners(carrier, squad_owned)
 end
 
@@ -454,8 +473,8 @@ end
 
 function start()
     stop()
-    S.subs_found, S.torch_sub, S.lantern_sub = nil, nil, nil
-    S.cd, S.tried = {}, {}
+    S.subs_found, S.torch_sub, S.lantern_subs = nil, nil, nil
+    S.cd, S.tried, S.dark_passes = {}, {}, {}
     S.queued, S.kept, S.dark, S.last_err = 0, 0, 0, nil
     safe_poll()
     local function tick()

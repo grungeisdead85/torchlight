@@ -41,16 +41,8 @@ clearing before a save.
 	[BUILD_ITEM:1:WOOD:NONE:NONE:NONE]
 	[TOOLTIP:A campfire. Needs one log. Gives warm firelight.]
 
-[BUILDING_WORKSHOP:TORCHLIGHT_LAMPPOST]
-	[NAME:Lamppost]
-	[NAME_COLOR:6:0:1]
-	[DIM:1:1]
-	[WORK_LOCATION:1:1]
-	[BUILD_KEY:CUSTOM_SHIFT_L]
-	[BLOCK:1:0]
-	[TILE:0:1:19]
-	[COLOR:0:1:7:0:0]
-	[TILE:1:1:19]
-	[COLOR:1:1:7:0:1]
-	[BUILD_ITEM:1:PANTS:ITEM_PANTS_TORCHLIGHT_LANTERN:NONE:NONE]
-	[TOOLTIP:A standing lamppost. Needs one lantern, forged from a metal bar.]
+The lamp post workshop was retired 2026-12-18 for the lantern post
+(item_tool_torchlight.txt): display furniture a lantern hangs on, so any
+lantern, plain or coloured, can be hung, swapped or taken down with DF's
+own display controls. A workshop's build item names one item subtype, so
+the lamp post could only ever take the plain lantern.

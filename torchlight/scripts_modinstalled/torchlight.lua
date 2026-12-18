@@ -90,7 +90,7 @@ local ui = reqscript('internal/torchlight/ui')
 local MOD_ID = 'torchlight'   -- must match [ID:...] in info.txt
 local HOOK = 'torchlight_switchboard'
 
-local BUILDING_CODES = { 'TORCHLIGHT_STAND', 'TORCHLIGHT_CAMPFIRE', 'TORCHLIGHT_LAMPPOST' }
+local BUILDING_CODES = { 'TORCHLIGHT_STAND', 'TORCHLIGHT_CAMPFIRE' }
 
 -- ==========================================
 -- LOG
@@ -192,6 +192,32 @@ local function grant()
         if added then rec.added = rec.added + 1 end
         table.insert(rec.buildings, { code = 'ITEM_PANTS_TORCHLIGHT_LANTERN', id = sub, added = added, item = true })
     end)
+    -- Grant the lantern post (a METAL_MAT tool) the same way, so the forge
+    -- offers it in any metal as DF's own tool job.
+    pcall(function()
+        local sub = nil
+        for _, def in ipairs(df.global.world.raws.itemdefs.tools) do
+            if def.id == 'ITEM_TOOL_TORCHLIGHT_LANTERN_POST' then sub = def.subtype; break end
+        end
+        if not sub then
+            table.insert(rec.errors, 'item not in the raws: ITEM_TOOL_TORCHLIGHT_LANTERN_POST')
+            return
+        end
+        local function add_unique(vec, v)
+            for _, x in ipairs(vec) do if x == v then return false end end
+            vec:insert('#', v)
+            return true
+        end
+        local added = false
+        if civ.resources and civ.resources.tool_type then
+            if add_unique(civ.resources.tool_type, sub) then added = true end
+        end
+        if civ.entity_raw.equipment and civ.entity_raw.equipment.tool_id then
+            if add_unique(civ.entity_raw.equipment.tool_id, sub) then added = true end
+        end
+        if added then rec.added = rec.added + 1 end
+        table.insert(rec.buildings, { code = 'ITEM_TOOL_TORCHLIGHT_LANTERN_POST', id = sub, added = added, item = true })
+    end)
     return rec
 end
 
@@ -254,6 +280,7 @@ local function stop()
     S.grant_runs = 0
     pcall(ui.close_all)
     pcall(equip.stop)
+    pcall(tint.stop)
     pcall(sky.stop)
     pcall(lights.stop)
     pcall(native.stop)   -- (the DLL outlives the world: lighting off, the map marked gone)
@@ -431,7 +458,7 @@ print(string.format('  bloom: vibrancy %d%%, haze %d%%; custom blend %s.',
     st.bloom_strength or 0, st.haze_strength or 0, cnames[st.bloom_custom_ok] or '?'))
 local fcount, ccount = lights.fires()
 local lpcount = lights.lampposts()
-print(string.format('  fires: %d burning (r%d 0x%06X), %d campfires (r%d 0x%06X), %d lampposts (r%d 0x%06X).'
+print(string.format('  fires: %d burning (r%d 0x%06X), %d campfires (r%d 0x%06X), %d lantern posts (r%d 0x%06X).'
     .. ' magma: %d cells in view, its glow reaching %d; radius %d, colour 0x%06X.',
     fcount, st.fire_radius, st.fire_rgb, ccount, st.campfire_radius, st.campfire_rgb,
     lpcount, st.lamppost_radius, st.lamppost_rgb,

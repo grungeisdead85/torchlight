@@ -120,14 +120,19 @@ local function log_error(where, err)
     f:close()
 end
 
+-- The torch stand's and campfire's workshop ids, and the lantern post's
+-- tool subtype (ITEM_TOOL_TORCHLIGHT_LANTERN_POST: display furniture that
+-- a lantern is hung on, 2026-12-18; it replaced the lamp post workshop).
 local function building_def_ids()
-    local stand, camp, lamp = nil, nil, nil
+    local stand, camp, post = nil, nil, nil
     for _, d in ipairs(df.global.world.raws.buildings.workshops) do
         if d.code == 'TORCHLIGHT_STAND' then stand = d.id
-        elseif d.code == 'TORCHLIGHT_CAMPFIRE' then camp = d.id
-        elseif d.code == 'TORCHLIGHT_LAMPPOST' then lamp = d.id end
+        elseif d.code == 'TORCHLIGHT_CAMPFIRE' then camp = d.id end
     end
-    return stand, camp, lamp
+    for _, d in ipairs(df.global.world.raws.itemdefs.tools) do
+        if d.id == 'ITEM_TOOL_TORCHLIGHT_LANTERN_POST' then post = d.subtype; break end
+    end
+    return stand, camp, post
 end
 
 -- A raw colour (fg, bg, bright) as 0 to 1 channels, its brightest at 1:
@@ -274,53 +279,82 @@ local function glowing_metals()
     return out
 end
 
--- Subtype IDs for the carried torch (ITEM_SHIELD) and lantern (ITEM_PANTS).
+-- The carried torch's subtype (ITEM_SHIELD), and the lantern family's
+-- subtypes (ITEM_PANTS) as a set: the plain lantern and every coloured one
+-- (ITEM_PANTS_TORCHLIGHT_LANTERN_<colour>, _SLOT_nn; tint.lua), or nil if
+-- the raws have none.
+local LANTERN_PREFIX = 'ITEM_PANTS_TORCHLIGHT_LANTERN'
 local function light_item_defs()
-    if S.item_defs_checked then return S.torch_sub, S.lantern_sub end
+    if S.item_defs_checked then return S.torch_sub, S.lantern_subs end
     S.item_defs_checked = true
-    pcall(function()
-        for _, d in ipairs(df.global.world.raws.itemdefs.shields) do
-            if d.id == 'ITEM_SHIELD_TORCHLIGHT_TORCH' then S.torch_sub = d.subtype; break end
+    for _, d in ipairs(df.global.world.raws.itemdefs.shields) do
+        if d.id == 'ITEM_SHIELD_TORCHLIGHT_TORCH' then S.torch_sub = d.subtype; break end
+    end
+    for _, d in ipairs(df.global.world.raws.itemdefs.pants) do
+        if d.id:sub(1, #LANTERN_PREFIX) == LANTERN_PREFIX then
+            S.lantern_subs = S.lantern_subs or {}
+            S.lantern_subs[d.subtype] = true
         end
-    end)
-    pcall(function()
-        for _, d in ipairs(df.global.world.raws.itemdefs.pants) do
-            if d.id == 'ITEM_PANTS_TORCHLIGHT_LANTERN' then S.lantern_sub = d.subtype; break end
-        end
-    end)
-    return S.torch_sub, S.lantern_sub
+    end
+    return S.torch_sub, S.lantern_subs
 end
 
 -- ==========================================
 -- COLOURED LANTERNS (tint.lua makes them)
 -- ==========================================
--- A lantern glazed with a dye shines in the dye's colour: the glaze is an
--- improvement on the item made of the dye's own material, whose powder
--- dye colour is a descriptor colour (orig_rgb, 0 to 255). Sent as the
--- light's hue, brightest channel 255, in the kind's upper 24 bits; the DLL
--- keeps the lantern's own brightness. A black dye has no hue and leaves
--- the lantern its normal light. Hues are cached by material.
+-- A coloured lantern is its own item (ITEM_PANTS_TORCHLIGHT_LANTERN_<id>):
+-- tint.lua publishes which descriptor colour each one's subtype stands
+-- for (def_colour). A lantern glazed with a dye (the first build, before
+-- the coloured items) still shines in the dye's colour: the glaze is an
+-- improvement made of the dye's own material, whose powder dye colour is
+-- a descriptor colour. Either way the colour (orig_rgb, 0 to 255) is sent
+-- as the light's hue, brightest channel 255, in the kind's upper 24 bits;
+-- the DLL keeps the lantern's own brightness. A black one has no hue and
+-- gives the lantern's normal light. Hues are cached by colour and material.
+
+-- tint.lua's generation moves when runtime dyes were injected again
+-- (an RM data cycle): material indices may have moved, so the cached
+-- colours are dropped.
+local function check_dye_gen()
+    local gen = _G.torchlight_tint and _G.torchlight_tint.gen
+    if S.dye_gen ~= gen then
+        S.dye_gen = gen
+        S.dye_hues = nil
+    end
+end
+
+-- A descriptor colour's hue, or nil (black, or no such colour).
+local function colour_hue(ci)
+    local color = ci and ci >= 0 and df.global.world.raws.descriptors.colors[ci] or nil
+    if not color then return nil end
+    local r, g, b = color.orig_rgb[0], color.orig_rgb[1], color.orig_rgb[2]
+    local top = math.max(r, g, b)
+    if top <= 0 then return nil end
+    return { r / top, g / top, b / top }
+end
+
 local function dye_hue(mt, mi)
+    check_dye_gen()
     local key = mt * 1000000 + mi
     local cache = S.dye_hues
     if not cache then cache = {}; S.dye_hues = cache end
     local hit = cache[key]
     if hit ~= nil then return hit or nil end
-    local hue = false
     local info = dfhack.matinfo.decode(mt, mi)
-    local pd = info and info.material.powder_dye or -1
-    local color = pd >= 0 and df.global.world.raws.descriptors.colors[pd] or nil
-    if color then
-        local r, g, b = color.orig_rgb[0], color.orig_rgb[1], color.orig_rgb[2]
-        local top = math.max(r, g, b)
-        if top > 0 then hue = { r / top, g / top, b / top } end
-    end
+    local hue = colour_hue(info and info.material.powder_dye or -1) or false
     cache[key] = hue
     return hue or nil
 end
 
--- The light kind for one lantern item: KIND (plain) or KIND with its dye's hue.
+-- The light kind for one lantern item: KIND (plain) or KIND with its
+-- colour's hue (the item's own colour first, else a dye glaze).
 local function lantern_kind(it, kind)
+    local def_colour = _G.torchlight_tint and _G.torchlight_tint.def_colour
+    local ci = def_colour and def_colour[it:getSubtype()]
+    if ci then
+        local hue = colour_hue(ci)
+        return hue and pack_kind(kind, hue) or kind
+    end
     for _, imp in ipairs(it.improvements) do
         local hue = dye_hue(imp.mat_type, imp.mat_index)
         if hue then return pack_kind(kind, hue) end
@@ -328,24 +362,40 @@ local function lantern_kind(it, kind)
     return kind
 end
 
--- A built lamp post's light kind, from the lantern built into it. The
--- lantern can't change while it stands, so it is read once per building.
-local function lamppost_kind(b)
-    local cache = S.lamp_kinds
-    if not cache then cache = {}; S.lamp_kinds = cache end
-    local hit = cache[b.id]
-    if hit then return hit end
-    local _, lantern_sub = light_item_defs()
-    local kind = KIND_LAMPPOST
+-- LANTERN POSTS: display furniture built from a lantern post tool. The
+-- player hangs a lantern on it with DF's own "add item to display", and
+-- swaps or removes it the same way; DF draws the hung lantern over the
+-- post's hook. Returns the light kind (KIND_LAMPPOST, with the lantern's
+-- colour) when a built lantern post holds a lantern, else nil. Read every
+-- scan (there are few display buildings, and nothing here walks the map).
+-- WHAT COUNTS AS HUNG (in play 2026-12-18): displayed_items is the list
+-- the player picked, and changes the moment a box is ticked, before
+-- anyone hauls anything: going by it, the post lit before the lantern
+-- arrived, and changed colour while the old lantern still hung there.
+-- So the light follows the lanterns physically in the building
+-- (contained_items), as the sprite does. If two are there mid-swap, the
+-- one still on the display list wins.
+local function lantern_post_kind(b, post_sub)
+    if b:getBuildStage() < b:getMaxBuildStage() then return nil end
+    local _, lantern_subs = light_item_defs()
+    local is_post, hung, listed = false, nil, nil
     for _, ref in ipairs(b.contained_items) do
         local it = ref.item
-        if lantern_sub and it:getType() == df.item_type.PANTS and it:getSubtype() == lantern_sub then
-            kind = lantern_kind(it, KIND_LAMPPOST)
-            break
+        local t, st = it:getType(), it:getSubtype()
+        if t == df.item_type.TOOL and st == post_sub then
+            is_post = true
+        elseif lantern_subs and t == df.item_type.PANTS and lantern_subs[st] then
+            hung = hung or it
+            if not listed then
+                for _, id in ipairs(b.displayed_items) do
+                    if id == it.id then listed = it; break end
+                end
+            end
         end
     end
-    cache[b.id] = kind
-    return kind
+    local it = listed or hung
+    if not is_post or not it then return nil end
+    return lantern_kind(it, KIND_LAMPPOST)
 end
 
 local function plant_hue(mt, mi)
@@ -366,7 +416,7 @@ end
 
 -- Rebuilds the compact list of units carrying lights or glowing gear (every CARRIED_INV_TICKS).
 local function rebuild_lit_units(do_lantern, do_htorch, do_metal, do_plant)
-    local torch_sub, lantern_sub = light_item_defs()
+    local torch_sub, lantern_subs = light_item_defs()
     local r_haul = df.inv_item_role_type.Hauled
     local t_shield, t_pants = df.item_type.SHIELD, df.item_type.PANTS
     local list = {}
@@ -379,7 +429,7 @@ local function rebuild_lit_units(do_lantern, do_htorch, do_metal, do_plant)
                 local it = inv.item
                 if inv.mode ~= r_haul then
                     local it_t = it:getType()
-                    if do_lantern and lantern_sub and it_t == t_pants and it:getSubtype() == lantern_sub then
+                    if do_lantern and lantern_subs and it_t == t_pants and lantern_subs[it:getSubtype()] then
                         if not has_lantern then lkind = lantern_kind(it, KIND_LANTERN) end
                         has_lantern = true
                     elseif do_htorch and torch_sub and it_t == t_shield and it:getSubtype() == torch_sub then
@@ -697,7 +747,7 @@ end
 
 -- Workshops, furniture, walls, floors, loose items, container contents and
 -- revealed veins made from glowing plant or metal materials, scanned every MAT_SCAN_TICKS.
-local function scan_materials(stand_id, camp_id, lamp_id)
+local function scan_materials(stand_id, camp_id)
     local s = settings.get()
     local p_ws, p_furn = enabled_pair(s, 'plant_workshop'), enabled_pair(s, 'plant_furniture')
     local p_wall, p_floor = enabled_pair(s, 'plant_wall'), enabled_pair(s, 'plant_floor')
@@ -734,8 +784,7 @@ local function scan_materials(stand_id, camp_id, lamp_id)
                     local bt = b:getType()
                     local is_light_b = bt == bt_ws
                         and ((stand_id and b.custom_type == stand_id)
-                            or (camp_id and b.custom_type == camp_id)
-                            or (lamp_id and b.custom_type == lamp_id))
+                            or (camp_id and b.custom_type == camp_id))
                     if not is_light_b then
                         local is_ws = bt == bt_ws or bt == bt_fur
                         local is_bridge = bt == bt_bridge
@@ -951,10 +1000,10 @@ local function candidates()
     return df.global.world.buildings.all, 'all'
 end
 
--- Region 1 (1..2048): torch stands, lamp posts, campfires, carried lights (every 10 ticks).
-local function scan_fast(stand_id, camp_id, lamp_id)
+-- Region 1 (1..2048): torch stands, lantern posts, campfires, carried lights (every 10 ticks).
+local function scan_fast(stand_id, camp_id, post_sub)
     local out, camps, lamps = {}, 0, 0
-    if stand_id or camp_id or lamp_id then
+    if stand_id or camp_id then
         local list, source = candidates()
         S.source = source
         for _, b in ipairs(list) do
@@ -964,15 +1013,19 @@ local function scan_fast(stand_id, camp_id, lamp_id)
                 end
                 if stand_id and b.custom_type == stand_id then return KIND_TORCH end
                 if camp_id and b.custom_type == camp_id then return KIND_CAMPFIRE end
-                if lamp_id and b.custom_type == lamp_id then return KIND_LAMPPOST end
                 return nil
             end)
             if ok and kind then
-                if kind == KIND_CAMPFIRE then camps = camps + 1
-                elseif kind == KIND_LAMPPOST then
-                    lamps = lamps + 1
-                    kind = lamppost_kind(b)   -- (a lantern glazed with dye: its colour)
-                end
+                if kind == KIND_CAMPFIRE then camps = camps + 1 end
+                out[#out + 1] = { b.centerx, b.centery, b.z, kind }
+            end
+        end
+    end
+    if post_sub then
+        for _, b in ipairs(df.global.world.buildings.other.DISPLAY_CASE) do
+            local kind = lantern_post_kind(b, post_sub)
+            if kind then
+                lamps = lamps + 1
                 out[#out + 1] = { b.centerx, b.centery, b.z, kind }
             end
         end
@@ -1091,7 +1144,7 @@ local function update(patch_fn, sync)
     if not S.regions then return end
     local r_fast, r_mat, r_vein, r_plant, r_fire =
         S.regions[1], S.regions[2], S.regions[3], S.regions[4], S.regions[5]
-    local stand_id, camp_id, lamp_id = building_def_ids()
+    local stand_id, camp_id, post_sub = building_def_ids()
     local dirty = {}
     -- (timing) ms spent in each part of this scan, for the status: which
     -- part a slow scan spends its time in.
@@ -1103,12 +1156,12 @@ local function update(patch_fn, sync)
     end
 
     -- Region 1: fast dynamic lights (every 10 ticks; carried inventory rebuilt every 100 ticks)
-    local ok_f, flist = pcall(scan_fast, stand_id, camp_id, lamp_id)
+    local ok_f, flist = pcall(scan_fast, stand_id, camp_id, post_sub)
     if ok_f and flist then
         local ch, a, b = place_region(r_fast, flist)
         if ch then dirty[#dirty + 1] = { a, b, r_fast.slots } end
     elseif not ok_f then
-        log_error('stands, campfires, lamp posts', flist)
+        log_error('stands, campfires, lantern posts', flist)
     end
     lap('fast')
 
@@ -1130,7 +1183,7 @@ local function update(patch_fn, sync)
 
     -- Region 2: buildings, bridges, roads, items, containers & constructions (every MAT_SCAN_TICKS)
     if sync or not S.mats_ready or (S.mat_ticks or 0) <= 0 then
-        local ok_m, found, counts, bridges = pcall(scan_materials, stand_id, camp_id, lamp_id)
+        local ok_m, found, counts, bridges = pcall(scan_materials, stand_id, camp_id)
         S.mats_ready = true
         S.mat_counts = ok_m and counts or {}
         S.glow_bridges = ok_m and bridges or {}
@@ -1253,8 +1306,8 @@ function start(patch_fn)
     S.sync_max, S.sync_parts, S.max_parts = 0, nil, nil
     S.glow_raws, S.glow_metals, S.vein_blocks, S.item_defs_checked = nil, nil, nil, nil
     S.vein_extract = nil
-    S.torch_sub, S.lantern_sub = nil, nil
-    S.dye_hues, S.lamp_kinds = nil, nil
+    S.torch_sub, S.lantern_subs = nil, nil
+    S.dye_hues = nil
     S.plants, S.plant_sweep, S.vein_sweep, S.lit_units = nil, nil, nil, nil
     S.mats_ready, S.mat_counts, S.carried_counts, S.wild_counts, S.glow_bridges = nil, nil, nil, nil, nil
     S.vein_found, S.vein_sent = 0, 0

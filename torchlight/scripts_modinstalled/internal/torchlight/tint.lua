@@ -3,17 +3,20 @@
 -- ==========================================
 -- TORCHLIGHT: COLOURED LANTERNS (the tint reactions)
 -- ==========================================
--- A lantern glazed with a dye at the dyer's shop shines in that dye's
--- colour (lights.lua reads the glaze). The reactions live in the raws
--- (reaction_torchlight_tint.txt, written by tools/make_tint_reactions.py):
---   * TORCHLIGHT_TINT_<colour id>: one per vanilla descriptor colour.
---   * TORCHLIGHT_TINT_SLOT_nn: placeholders for colours other mods add.
+-- A plain lantern and a dye at the dyer's shop make a lantern of the
+-- dye's colour, its own item, in the plain lantern's metal; lights.lua
+-- lights it in that colour. Items, reactions and sprites live in the raws,
+-- written by objects/make_coloured_lanterns.py:
+--   * ITEM_PANTS_TORCHLIGHT_LANTERN_<colour id> and TORCHLIGHT_TINT_<colour
+--     id>: one each per vanilla descriptor colour.
+--   * ..._SLOT_nn: placeholders for colours other mods add; slot reaction
+--     nn makes slot item nn.
 --
 -- WHY NOTHING IS ADDED AT RUNTIME: a reaction added to the reaction array
 -- and still there when DF writes a save corrupts the save (RM's save cycle
 -- exists for that). Torchlight has no such cycle, so it only edits fields
--- of reactions the raws already made: names, a reagent's reaction class,
--- and building lists. DF re-reads the raws at every world load and this
+-- of reactions and items the raws already made: names, a reagent's
+-- reaction class, and building lists. DF re-reads the raws at every world load and this
 -- runs again at every map load.
 --
 -- WHAT RUNS AT MAP LOAD (start):
@@ -21,14 +24,17 @@
 --      builtin) is grouped by its dye colour.
 --   2. Every descriptor colour gets one reaction, dye or no dye: a vanilla
 --      colour keeps its own reaction as the raws made it (always listed),
---      a colour a mod added takes the next free slot, which is renamed
---      "tint lantern <colour>" and given the dyer's shop. Each reaction's
+--      a colour a mod added takes the next free slot, whose reaction is
+--      renamed "tint lantern <colour>" and given the dyer's shop, and whose
+--      item is renamed "<colour> lantern". Each reaction's
 --      dye reagent is pointed at the readable class "<colour> dye", which
 --      is also what DF prints as the reagent in the requirement text.
 --   3. Each dye material of a colour gets the class "<colour> dye"
 --      (vanilla dyes carry no reaction class at all).
 --   4. Slots left over get an empty building list: a reaction with no
 --      building appears in no menu (measured in Making Fuel).
+--   5. def_colour (lantern subtype -> descriptor colour index) is
+--      published for lights.lua, for every assigned colour.
 -- Colours beyond the slots are logged and counted in the status command,
 -- never dropped silently.
 --
@@ -45,6 +51,7 @@
 
 local CODE_PREFIX = 'TORCHLIGHT_TINT_'
 local SLOT_PREFIX = 'TORCHLIGHT_TINT_SLOT_'
+local ITEM_PREFIX = 'ITEM_PANTS_TORCHLIGHT_LANTERN_'   -- + colour id, or + SLOT_nn
 local DYE_REAGENT = 'dye'                 -- the reagent code the generator writes
 local WATCH_TICKS = 300                   -- between two checks for changed dyes
 
@@ -184,6 +191,13 @@ function assign()
     end
     table.sort(slots, function(a, b) return a.code < b.code end)
 
+    -- the coloured lantern items, by id
+    local defs = {}
+    for _, d in ipairs(df.global.world.raws.itemdefs.pants) do
+        if d.id:sub(1, #ITEM_PREFIX) == ITEM_PREFIX then defs[d.id] = d end
+    end
+    S.def_colour = {}
+
     for ci in pairs(by) do
         if not colors[ci] then
             log('ERROR', string.format('powder dye colour index %d is not a descriptor colour (%d materials)', ci, #by[ci]))
@@ -218,8 +232,20 @@ function assign()
             else
                 log('ERROR', r.code .. ' has no reagent "' .. DYE_REAGENT .. '"')
             end
+            -- the item this reaction makes: the colour's own, or the slot's
+            local def_id = ITEM_PREFIX .. (slotted and r.code:sub(#CODE_PREFIX + 1) or color.id)
+            local def = defs[def_id]
+            if def then
+                S.def_colour[def.subtype] = ci
+            else
+                log('ERROR', r.code .. ': no item ' .. def_id)
+            end
             if slotted then
                 r.name = 'tint lantern ' .. color.name
+                if def then
+                    def.name = color.name .. ' lantern'
+                    def.name_plural = color.name .. ' lanterns'
+                end
                 set_shown(r, rg ~= nil)
                 S.assigned[#S.assigned + 1] = string.format('%s %s', r.code, color.id)
             end
@@ -255,7 +281,7 @@ function assign()
         S.colours, S.dyed, S.own, S.slotted, #slots, #S.overflow, S.classes, hidden, S.ms))
     log('INFO', 'slots: ' .. (#S.assigned > 0 and table.concat(S.assigned, ', ') or 'none used'))
     if #S.overflow > 0 then
-        log('ERROR', 'no slot left for these colours (raise SLOTS in tools/make_tint_reactions.py): '
+        log('ERROR', 'no slot left for these colours (raise SLOTS in objects/make_coloured_lanterns.py): '
             .. table.concat(S.overflow, ', '))
     end
 end

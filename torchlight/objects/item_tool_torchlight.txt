@@ -20,8 +20,10 @@ The lantern: forged from one metal bar at the metalsmith's forge
 (granted to the fort civ at map load). Worn on the outer COVER layer of
 the lower body with minimal coverage and bulk so it stacks over trousers,
 armor and cloaks without occupying either hand or colliding with uniforms.
-Named plain "lantern" (2026-12-17): the same item hangs in a lamppost, so
-not "belt lantern"; how a worn one attaches is left implied.
+Named plain "lantern" (2026-12-17): the same item hangs on a lantern post,
+so not "belt lantern"; how a worn one attaches is left implied. Coloured
+lanterns are the same item once per colour (item_pants_torchlight_lanterns.txt).
+
 
 [ITEM_PANTS:ITEM_PANTS_TORCHLIGHT_LANTERN]
 	[NAME:lantern:lanterns]
@@ -34,3 +36,20 @@ not "belt lantern"; how a worn one attaches is left implied.
 	[MATERIAL_SIZE:3]
 	[METAL]
 	[HARD]
+
+The lantern post (2026-12-18): display furniture, like vanilla's pedestal
+(TOOL_USE:DISPLAY_OBJECT), forged from one metal bar (METAL_MAT; DF's own
+forge job, granted to the fort civ at map load). Built through the display
+furniture menu. A lantern hung on it with DF's "add item to display" is
+drawn over the post's hook, and Torchlight lights the post in that
+lantern's colour; anything else displayed on it gives no light.
+
+[ITEM_TOOL:ITEM_TOOL_TORCHLIGHT_LANTERN_POST]
+	[NAME:lantern post:lantern posts]
+	[VALUE:10]
+	[METAL_MAT]
+	[TOOL_USE:DISPLAY_OBJECT]
+	[FURNITURE]
+	[TILE:244]
+	[SIZE:500]
+	[MATERIAL_SIZE:3]
