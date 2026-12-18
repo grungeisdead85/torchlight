@@ -85,6 +85,7 @@ local sky = reqscript('internal/torchlight/sky')
 local lights = reqscript('internal/torchlight/lights')
 local equip = reqscript('internal/torchlight/equip')
 local tint = reqscript('internal/torchlight/tint')
+local worn = reqscript('internal/torchlight/worn')
 local ui = reqscript('internal/torchlight/ui')
 
 local MOD_ID = 'torchlight'   -- must match [ID:...] in info.txt
@@ -253,6 +254,12 @@ local function start()
     local tok, terr = pcall(tint.start)
     if not tok then log('ERROR', 'TINT', 'Tint reactions not set up: ' .. tostring(terr)) end
 
+    -- ---- WORN LANTERNS ----
+    -- Lantern layers added to every layered creature's sprites (worn.lua).
+    -- After tint, which says which colour each lantern item is.
+    local wok, werr = pcall(worn.start)
+    if not wok then log('ERROR', 'WORN', 'Worn lanterns not set up: ' .. tostring(werr)) end
+
     -- ---- THE HOOK DLL ----
     -- Hooked once per session; filled again and turned on at every map load.
     local hok, hres, hwhy = pcall(native.start, { settings.to_dll() })
@@ -281,6 +288,7 @@ local function stop()
     pcall(ui.close_all)
     pcall(equip.stop)
     pcall(tint.stop)
+    pcall(worn.stop)
     pcall(sky.stop)
     pcall(lights.stop)
     pcall(native.stop)   -- (the DLL outlives the world: lighting off, the map marked gone)
@@ -390,6 +398,27 @@ elseif args[1] == 'force' then
     log('INFO', 'FORCE', string.format('%s forced to %s.', what, v < 0 and 'off' or tostring(value)))
     print(string.format('torchlight: %s %s.', what, v < 0 and 'no longer forced' or ('forced to ' .. value)))
     return
+elseif args[1] == 'worn' then
+    -- torchlight worn offset <CREATURE> <x> <y> [<size>]: place the worn
+    -- lantern on one creature live (this session only; worn.lua says how a
+    -- mod keeps it). <size> places one body band instead of the regular body:
+    -- the number the worn lanterns status line shows, e.g. 4500000 for the
+    -- large ogre (worn.lua, BODY SIZES).
+    local size = args[6] and tonumber(args[6]) or nil
+    if args[2] == 'offset' and args[3] and tonumber(args[4]) and tonumber(args[5])
+        and (args[6] == nil or size) then
+        local x, y = tonumber(args[4]), tonumber(args[5])
+        local id, sets = worn.set_offset(args[3], x, y, size)
+        local which = (size and size > 0) and string.format(' (bodies of size %d and up)', size) or ''
+        if sets > 0 then
+            print(string.format('torchlight: worn lantern on %s%s at %d,%d (%d sets).', id, which, x, y, sets))
+        else
+            print(string.format('torchlight: no creature %s has worn lantern layers; nothing moved. The worn lanterns line in `torchlight` lists those that do.', id))
+        end
+    else
+        print('torchlight: usage: torchlight worn offset <CREATURE> <x> <y> [<size>]')
+    end
+    return
 elseif args[1] == 'cell' then
     local pos = dfhack.gui.getMousePos()
     if not pos then print('torchlight: put the mouse over the map first.') return end
@@ -489,6 +518,9 @@ print(string.format('  glowing metals (%d veins found, raws: %s): %s.',
 local tcol, tdyed, town, tslot, tslots, tover, thidden = tint.stats()
 print(string.format('  coloured lanterns: %d colours (%d with a dye in this world), %d on their own reaction, %d on slots (%d slots), %d slots unused%s.',
     tcol, tdyed, town, tslot, tslots, thidden, #tover > 0 and ('; NO SLOT LEFT for ' .. table.concat(tover, ', ')) or ''))
+local wl, wc, ws, wms, wplaced = worn.stats()
+print(string.format('  worn lanterns: %d layers on %d creatures (%d sets), built in %.1f ms; %s.',
+    wl, wc, ws, wms, #wplaced > 0 and table.concat(wplaced, ', ') or 'none'))
 local plnt, ptor = lights.personal()
 local ewants, equeued, eup = equip.stats()
 print(string.format('  personal lights: %d lanterns (r%d 0x%06X), %d held torches (r%d 0x%06X);'

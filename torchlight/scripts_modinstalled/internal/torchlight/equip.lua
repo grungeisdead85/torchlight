@@ -192,24 +192,17 @@ local function collect_free(kind, claimed)
     return out
 end
 
--- A lantern fits as DF fits clothing between species: the maker's race and
--- the wearer's adult sizes within 6:7 (unchanged from the earlier version).
-local function lantern_fits(it, u)
-    local mr = it:getMakerRace()
-    if mr < 0 or mr == u.race then return true end
-    local crs = df.global.world.raws.creatures.all
-    local si, su = crs[mr].adultsize, crs[u.race].adultsize
-    if si <= 0 or su <= 0 then return false end
-    return math.min(si, su) * 7 > math.max(si, su) * 6
-end
+-- No size check: a lantern hangs from the belt, so any lantern suits any
+-- wearer. queue() resizes it to the wearer (maker_race) before DF's pickup
+-- job sees it (2026-12-18: a troll-sized lantern was never offered to a
+-- goblin, nor a goblin-made one to a troll, while this checked 6:7 sizes).
 
 -- The nearest free light the unit can walk to and has not failed to fetch.
 local function nearest(pool, u, upos, claimed, tried, now, kind)
     local best, best_d
     for _, e in ipairs(pool) do
         local it = e.item
-        if not claimed[it.id] and (tried[it.id] or 0) <= now
-            and (kind ~= 'lantern' or lantern_fits(it, u)) then
+        if not claimed[it.id] and (tried[it.id] or 0) <= now then
             local d = (e.x - upos.x) ^ 2 + (e.y - upos.y) ^ 2 + ((e.z - upos.z) * 3) ^ 2
             if (not best_d or d < best_d) and dfhack.maps.canWalkBetween(upos, xyz2pos(e.x, e.y, e.z)) then
                 best, best_d = it, d
@@ -353,6 +346,12 @@ local function hands_free(u)
 end
 
 local function queue(u, it, claimed, tried, now)
+    -- A lantern is sized for its wearer before DF's pickup job sees it, as
+    -- playing_goblins does for its slaves and beasts (a troll may have worn
+    -- this one last). maker_race is the field DFHack's resize-armor changes.
+    if light_kind(it) == 'lantern' and it.maker_race ~= u.race then
+        it.maker_race = u.race
+    end
     sorted_insert(u.uniform.uniforms[0], it.id)
     if not has_id(u.uniform.uniform_pickup, it.id) then u.uniform.uniform_pickup:insert('#', it.id) end
     claimed[it.id] = true
