@@ -136,16 +136,33 @@ local OFFSETS = {
 }
 
 -- Pixel offset of the torch art below, by 'ID:HAND' or 'ID:HAND@<size>',
--- then 'DEFAULT:HAND', then 0,0. The art is drawn at the left hand as
--- measured on vanilla's dwarf body (x 21..26, y 19..25).
+-- then 'DEFAULT:HAND', then 0,0. The art is drawn for the left hand of
+-- vanilla's adult goblin (fist about x 21..24, y 18..23). The other hand
+-- gets the same art mirrored about the cell's centre (make_torch_sprites),
+-- so it starts at 0,0 too: in a set with two hands, the hand drawn first
+-- (behind the body) takes the mirror, the right hand in vanilla and AACO
+-- (df-structures has no left or right body part flag to ask instead).
 local TORCH_OFFSETS = {
     ['DEFAULT:LH'] = { x = 0, y = 0 },
-    ['DEFAULT:RH'] = { x = -16, y = 0 },        -- UNMEASURED: the left hand mirrored
+    ['DEFAULT:RH'] = { x = 0, y = 0 },          -- mirrored art (above)
+    ['GOBLIN:LH'] = { x = 1, y = 1 },           -- measured in play 2026-12-18 (AACO goblin, hand drawn)
+    ['GOBLIN:RH'] = { x = -2, y = 0 },          -- re-measured with the hand drawn
     ['DEFAULT:UB'] = { x = 0, y = 0 },          -- slung on the back (BACK_ART's own place)
+    ['HUMAN:LH'] = { x = 0, y = -1 },           -- measured in play 2026-12-18 (AACO human)
+    ['HUMAN:RH'] = { x = -3, y = -3 },          -- measured in play 2026-12-18 (AACO human)
+    ['ELF:LH'] = { x = -1, y = -1 },            -- measured in play 2026-12-18 (FOREST slave)
+    ['ELF:RH'] = { x = -2, y = -3 },            -- measured in play 2026-12-18 (FOREST slave)
+    ['DWARF:LH'] = { x = 0, y = 1 },            -- measured in play 2026-12-18
+    ['DWARF:RH'] = { x = -2, y = 0 },           -- measured in play 2026-12-18
 }
 
 _G.torchlight_worn = _G.torchlight_worn or {}
 local S = _G.torchlight_worn
+
+-- Items some graphics draw in the wrong hand (AACO's two-handed weapons) are
+-- moved to the hand they check, mirrored, before any torch layer goes in
+-- (hands.lua).
+local hands = reqscript('internal/torchlight/hands')
 
 local LOG_FILE = 'torchlight.log'
 local function log(typ, msg)
@@ -189,20 +206,22 @@ local PLAIN_GLASS = glass_for({ 255, 204, 122 })
 local function abgr(c) return (255 << 24) | (c[3] << 16) | (c[2] << 8) | c[1] end
 
 -- The held torch: flame (W core, y body, o edge), p pitch wrap, s/d the
--- shaft's light and dark side. Its foot sits in the left hand.
+-- shaft's light and dark side. Its foot sits in the left fist and it leans
+-- out from the body, so the flame sits beside the shoulder, clear of the
+-- face (2026-12-18: held upright, the flame was at the jaw). Picked from
+-- previews on vanilla's adult goblin ('C', two steps longer).
 local TORCH_ART = {
-    '..y..',
-    '.yWy.',
-    '.yWy.',
-    'oyWyo',
-    '.oyo.',
-    '.ppp.',
-    '..sd.',
-    '..sd.',
-    '..sd.',
-    '..sd.',
-    '..sd.',
-    '..sd.',
+    '......y.',
+    '.....yWy',
+    '.....yWy',
+    '....oyWo',
+    '.....oo.',
+    '....pp..',
+    '...sp...',
+    '..sd....',
+    '.sd.....',
+    'sd......',
+    'd.......',
 }
 local TORCH_X, TORCH_Y = 21, 11
 -- The slung torch, unlit: pitch head (p) over the right shoulder, the
@@ -300,25 +319,32 @@ local function make_sprites(groups)
     end
 end
 
--- The torch's two sprites (lit in hand, unlit on the back) in one texture,
--- made once a session and kept (they never change).
+-- The torch's three sprites in one texture: lit in the left hand, unlit
+-- on the back, and the first mirrored for the other hand (TORCH_OFFSETS).
+-- Made once a session and kept (they never change).
 local function make_torch_sprites()
-    if S.torch_handle and S.torch_back_handle then return end
-    local w = 64
+    if S.torch_handle and S.torch_back_handle and S.torch_mirror_handle then return end
+    local w = 96
     local px = {}
     for i = 1, w * 32 do px[i] = 0 end
-    local function paint(art, ox, oy, cell)
+    -- mirror: flipped left to right about the cell's centre (x becomes 31 - x)
+    local function paint(art, ox, oy, cell, mirror)
         for row, line in ipairs(art) do
             for col = 1, #line do
                 local c = TORCH_PAL[line:sub(col, col)]
-                if c then px[(oy + row - 1) * w + cell * 32 + (ox + col - 1) + 1] = abgr(c) end
+                if c then
+                    local x = ox + col - 1
+                    if mirror then x = 31 - x end
+                    px[(oy + row - 1) * w + cell * 32 + x + 1] = abgr(c)
+                end
             end
         end
     end
     paint(TORCH_ART, TORCH_X, TORCH_Y, 0)
     paint(BACK_ART, BACK_X, BACK_Y, 1)
+    paint(TORCH_ART, TORCH_X, TORCH_Y, 2, true)
     local handles = dfhack.textures.createTileset(px, w, 32, 32, 32, true)
-    S.torch_handle, S.torch_back_handle = handles[1], handles[2]
+    S.torch_handle, S.torch_back_handle, S.torch_mirror_handle = handles[1], handles[2], handles[3]
 end
 
 -- ==========================================
@@ -467,6 +493,41 @@ local function shield_hands(set)
     return hands
 end
 
+-- HANDS UNDER A TORCH (2026-12-18): AACO hides a hand, and its glove or
+-- gauntlet, while any shield is held in it (its hand layers carry
+-- SHUT_OFF_IF_ITEM_PRESENT:BY_TOKEN:LH:SHIELD:ANY, its shield art covering
+-- the hand). The torch is a SHIELD item, so a unit holding one lost the
+-- hand. Each such condition (a forbidden item of type SHIELD whose subtype
+-- list is ANY: empty, or holding -1) is narrowed to every shield subtype but
+-- the torch's, so a real shield still hides the hand and a torch never
+-- does. Read from the layers, for any creature and graphics; once narrowed
+-- a condition is no longer ANY, so running again changes nothing. Returns
+-- how many conditions it narrowed.
+local function unhide_hands(set, torch_sub)
+    local others
+    local n = 0
+    for _, L in ipairs(set.graphics_layer) do
+        for _, fi in ipairs(L.forbidden_item) do
+            if fi.item_type == df.item_type.SHIELD then
+                local any = #fi.item_subtype == 0
+                for _, st in ipairs(fi.item_subtype) do if st == -1 then any = true end end
+                if any then
+                    if not others then
+                        others = {}
+                        for _, d in ipairs(df.global.world.raws.itemdefs.shields) do
+                            if d.subtype ~= torch_sub then others[#others + 1] = d.subtype end
+                        end
+                    end
+                    fi.item_subtype:resize(0)
+                    for _, st in ipairs(others) do fi.item_subtype:insert('#', st) end
+                    n = n + 1
+                end
+            end
+        end
+    end
+    return n
+end
+
 local function refresh_units()
     for _, u in ipairs(df.global.world.units.active) do
         u.flags4.any_texture_must_be_refreshed = true
@@ -476,6 +537,9 @@ end
 -- Builds every worn lantern layer from scratch.
 function rebuild()
     local t0 = os.clock()
+    -- First: torch layers are placed by each hand's layers, so those must be
+    -- in their right hands already (hands.lua; does nothing once done).
+    hands.fix()
     local groups = colour_groups()
     make_sprites(groups)
     local torch_sub
@@ -484,6 +548,7 @@ function rebuild()
     end
     if torch_sub then make_torch_sprites() end
     S.torch_creatures, S.torch_layers, S.torch_placed = 0, 0, {}
+    S.unhidden = 0      -- hand conditions narrowed this rebuild (HANDS UNDER A TORCH)
     S.torch_by = {}     -- creature id -> { 'HAND@size' -> offset } (who() reads it)
     S.creatures, S.sets, S.layers = 0, 0, 0
     S.placed = {}
@@ -497,6 +562,8 @@ function rebuild()
             local torch_placed = {}   -- hand -> { size -> offset }, for the status line
             for _, set in ipairs(gr.graphics_layer_set) do
                 strip(set)
+                -- (HANDS UNDER A TORCH) every set, children and corpses too; portraits hold nothing
+                if torch_sub and not set.flags.portrait then S.unhidden = S.unhidden + unhide_hands(set, torch_sub) end
                 if set.role == df.creature_graphics_role.DEFAULT and set.prof == df.profession.NONE
                     and not set.flags.portrait then
                     -- held torches first (they go mid-set, beside each hand's shields)
@@ -512,12 +579,14 @@ function rebuild()
                             torch_placed[hand] = torch_placed[hand] or {}
                             -- this hand's torch layers: a group of their own (header: HELD TORCHES)
                             local tg = own_group(set)
+                            -- with two hands, the one drawn first (behind the body) gets the mirrored art (TORCH_OFFSETS)
+                            local art = (#hands > 1 and h == back) and S.torch_mirror_handle or S.torch_handle
                             for k, b in ipairs(h.bands) do
                                 local off = torch_offset(cr.creature_id, hand, b.min)
                                 torch_placed[hand][b.min] = off
                                 -- band k goes k places after the hand's last shield: largest first
                                 set.graphics_layer:insert(h.last + k, new_layer(b.tmpl, TORCH_TOKEN .. '_' .. hand,
-                                    S.torch_handle, df.item_type.SHIELD, { torch_sub }, off, tg))
+                                    art, df.item_type.SHIELD, { torch_sub }, off, tg))
                                 S.torch_layers = S.torch_layers + 1
                             end
                         end
@@ -610,6 +679,9 @@ function rebuild()
         S.layers, S.creatures, S.sets, #groups, S.ms, table.concat(S.placed, ', ')))
     log('INFO', string.format('torches: %d layers on %d creatures%s. %s', S.torch_layers, S.torch_creatures,
         torch_sub and '' or ' (no ' .. TORCH_ID .. ' in the raws)', table.concat(S.torch_placed, ', ')))
+    if S.unhidden > 0 then
+        log('INFO', string.format('hands under a torch: %d "hide if any shield" conditions now skip the torch', S.unhidden))
+    end
 end
 
 -- ==========================================
@@ -621,6 +693,7 @@ local function all_handles()
     for _, h in ipairs(S.handles or {}) do hs[#hs + 1] = h end
     if S.torch_handle then hs[#hs + 1] = S.torch_handle end
     if S.torch_back_handle then hs[#hs + 1] = S.torch_back_handle end
+    if S.torch_mirror_handle then hs[#hs + 1] = S.torch_mirror_handle end
     return hs
 end
 
@@ -637,6 +710,8 @@ local function note_texpos()
 end
 
 local function poll()
+    -- mirrored weapon tiles (hands.lua) the game gave a new texpos
+    if hands.repoint() then refresh_units() end
     local gen = _G.torchlight_tint and _G.torchlight_tint.gen
     if gen ~= S.gen then
         log('INFO', 'rebuild: lantern colours changed')

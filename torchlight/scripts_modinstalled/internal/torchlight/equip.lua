@@ -268,6 +268,20 @@ local function can_equip(u)
     return df.global.world.raws.creatures.all[u.race].caste[u.caste].flags.EQUIPS
 end
 
+-- A sapient unit that is not a citizen but carries gear: playing_goblins'
+-- slaves (ours, tame, not citizens, so can_equip skips them) and every
+-- outsider (visitors, merchants, invaders; outsiders.lua gives some of them
+-- lights). Their gear is their own, so only THE SWAP is done for them: no
+-- fetching, no clothing tidying, no ownership. Read from DF's own flags, so
+-- playing_goblins need not be loaded.
+local function can_swap_only(u)
+    if dfhack.units.isCitizen(u) or dfhack.units.isDead(u) then return false end
+    if dfhack.units.isBaby(u) or dfhack.units.isChild(u) then return false end
+    if u.flags1.caged or u.flags1.chained or not u.uniform then return false end
+    local caste = df.global.world.raws.creatures.all[u.race].caste[u.caste]
+    return caste.flags.EQUIPS and caste.flags.CAN_LEARN
+end
+
 -- ==========================================
 -- KEEPING A SOLDIER'S LIGHT (squads)
 -- ==========================================
@@ -534,6 +548,10 @@ local function poll()
                     end
                 end
             end
+        elseif can_swap_only(u) and u.uniform.cur_uniform == 0 then
+            -- Tame non-citizens (slaves): the torch from their own uniform goes
+            -- to a hand in the dark and to the back in the light (THE SWAP).
+            swap_torch(u, in_darkness(u, is_night))
         end
     end
     S.dark_passes = dark_now   -- (a unit out of the dark, or lit, starts again from 0)

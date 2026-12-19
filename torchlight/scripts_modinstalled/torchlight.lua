@@ -84,6 +84,7 @@ local settings = reqscript('internal/torchlight/settings')
 local sky = reqscript('internal/torchlight/sky')
 local lights = reqscript('internal/torchlight/lights')
 local equip = reqscript('internal/torchlight/equip')
+local outsiders = reqscript('internal/torchlight/outsiders')
 local tint = reqscript('internal/torchlight/tint')
 local worn = reqscript('internal/torchlight/worn')
 local ui = reqscript('internal/torchlight/ui')
@@ -311,6 +312,8 @@ local function start()
         pcall(lights.start, native.patch_lights)
         -- darkness-driven PickupEquipment for lanterns and torches (equip.lua)
         pcall(equip.start)
+        -- lights for some visitors, merchants and invaders, once each (outsiders.lua)
+        pcall(outsiders.start)
         -- ensure HUD torch button and live-adjust dock are registered with overlay (ui.lua)
         pcall(ui.ensure_overlay)
     end
@@ -323,6 +326,7 @@ local function stop()
     S.grant_runs = 0
     pcall(ui.close_all)
     pcall(equip.stop)
+    pcall(outsiders.stop)
     pcall(tint.stop)
     pcall(worn.stop)
     pcall(sky.stop)
@@ -590,6 +594,8 @@ print(string.format('  personal lights: %d lanterns (r%d 0x%06X), %d held torche
     .. ' auto-equip mode %d (%d in the dark without one, %d queued, %d squad lights kept for off duty).',
     plnt, st.lantern_radius, st.lantern_rgb, ptor, st.held_torch_radius, st.held_torch_rgb,
     settings.get().auto_equip_lights or 0, ewants, equeued, eup))
+local oseen, ogiven = outsiders.stats()
+print(string.format('  outsiders: %d looked at in this fort, %d lights handed out since load.', oseen, ogiven))
 if st.force_phase >= 0 or st.force_moon >= 0 or st.force_cover >= 0 then
     print(string.format('  FORCED: time %s, moon %s, clouds %s.',
         st.force_phase >= 0 and string.format('%.1f h', st.force_phase * 24 / 1000) or 'free',
